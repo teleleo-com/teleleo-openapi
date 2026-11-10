@@ -1,0 +1,27 @@
+name: validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Redocly lint
+        run: npx --yes @redocly/cli@1.34.3 lint openapi.yaml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: OpenAPI 3.0 schema validation
+        run: |
+          pip install openapi-spec-validator==0.7.1
+          openapi-spec-validator openapi.yaml
