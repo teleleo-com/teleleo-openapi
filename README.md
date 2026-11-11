@@ -11,7 +11,7 @@ Teleleo is a platform for managing SIM-card modems from the cloud: SMS, calls, U
 | Language | Install | Repository |
 |---|---|---|
 | Python | `pip install teleleo` | [teleleo-com/teleleo-python](https://github.com/teleleo-com/teleleo-python) |
-| TypeScript / JavaScript | coming soon | |
+| TypeScript / JavaScript | `npm install teleleo` | [teleleo-com/teleleo-node](https://github.com/teleleo-com/teleleo-node) |
 
 ## Check your key
 
