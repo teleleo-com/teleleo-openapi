@@ -74,13 +74,14 @@ info:
 
     ## Versioning
 
-    `info.version` follows semver. A patch release changes texts and examples only. A minor release is additive: a new operation, a new optional parameter or body field, a new response field, a new enum value (announced in the changelog - strict clients should tolerate unknown values). Anything that removes or renames an operation, a parameter or a field, changes a type or nullability, makes a request field required, drops a field from `required`, removes an enum value or changes the status or `error_message` of an existing outcome is a major release, announced in advance. An operation or field on its way out is marked `deprecated: true`; its removal is announced with an `x-sunset: YYYY-MM-DD` date at least three months ahead, and it is removed in a major release only. The changelog is `CHANGELOG-public-api.md` next to this file in the backend repository.
+    `info.version` follows semver. A patch release changes texts and examples only. A minor release is additive: a new operation, a new optional parameter or body field, a new response field, a new enum value (announced in the changelog - strict clients should tolerate unknown values). Anything that removes or renames an operation, a parameter or a field, changes a type or nullability, makes a request field required, drops a field from `required`, removes an enum value or changes the status or `error_message` of an existing outcome is a major release, announced in advance. An operation or field on its way out is marked `deprecated: true`; its removal is announced with an `x-sunset: YYYY-MM-DD` date at least three months ahead, and it is removed in a major release only. The changelog is [CHANGELOG.md](https://github.com/teleleo-com/teleleo-openapi/blob/main/CHANGELOG.md) in the teleleo-openapi repository.
   contact:
     name: Teleleo support
     email: support@teleleo.com
     url: https://teleleo.com
   license:
-    name: Proprietary
+    name: MIT
+    url: https://github.com/teleleo-com/teleleo-openapi/blob/main/LICENSE
   version: 1.3.0
 servers:
 - url: https://app.teleleo.com/react_api
