@@ -2,20 +2,20 @@ openapi: 3.0.0
 info:
   title: Teleleo Public API
   description: |
-    Teleleo public API v1: the modem functions of the platform - SMS, calls, call scenarios, mailings, redirections, USSD, Wi-Fi, VPN, SOCKS proxy, SIP accounts of modems, contacts and files - for integrators.
+    Teleleo public API v1: the modem functions of the platform - SMS, calls, call scenarios, mailings, redirections, USSD, Wi-Fi, VPN, SOCKS proxy, SIP accounts of modems, contacts and files - and the prices of Teleleo, for integrators.
 
     ## Authentication
 
-    Every operation takes an API key in the `auth-key` header.
+    Every operation takes an API key in the `auth-key` header, except one: `GET /plan`, the prices and plans of Teleleo, is public and needs no key (`security: []`). A key sent with it must still be valid: an unknown, revoked or expired one answers `401`. Its answer is cached for 5 minutes, so a new price shows within 5 minutes.
 
     - **Organization API key** (`tlk_...`) - the key to use. It is created in the cabinet (the API keys of the organization, in its team settings) with a role, and acts in its own organization only, with the rights of that role (see Roles and capabilities). The `organization-id` header is not needed; a value that names another organization answers `403` with `error_message` `ORGANIZATION_ACCESS_FORBIDDEN`. The key is rate limited (see Rate limits).
-    - **Legacy user key** - deprecated, removed in v2. The personal key of the cabinet (Settings - API key) acts only in the personal organization of its owner, with every right of the owner, and is not rate limited. Move to an organization API key.
+    - **Legacy user key** - deprecated, removed in v2. The personal key of the cabinet (Settings - API key) acts only in the personal organization of its owner, with every right of the owner, and spends the request budget of its owner (see Rate limits). Move to an organization API key.
 
     Either key reaches the operations of this document only: any other operation of the platform answers `403` with `error_message` `PUBLIC_API_ROUTE_FORBIDDEN`, and `PUT /dongle/{dongle_id}` refuses the billing fields with `403 PUBLIC_API_FIELD_FORBIDDEN`. A missing or unknown key answers `401`. To check that a key works call `GET /dongle?is_short=1&limit=1`.
 
     ## Roles and capabilities
 
-    The role of an organization API key is one of `owner`, `admin`, `member`, `viewer`. Every operation names the capability it needs in `x-required-capability`; a key whose role does not have it gets `403` with `error_message` `ORGANIZATION_CAPABILITY_FORBIDDEN`. The legacy user key has every capability.
+    The role of an organization API key is one of `owner`, `admin`, `member`, `viewer`. Every operation with a key names the capability it needs in `x-required-capability`; a key whose role does not have it gets `403` with `error_message` `ORGANIZATION_CAPABILITY_FORBIDDEN`. The legacy user key has every capability.
 
     | Capability | What it opens | owner | admin | member | viewer |
     |---|---|:-:|:-:|:-:|:-:|
@@ -34,11 +34,20 @@ info:
 
     An operation a role may call can still hide part of its answer from that role: the modem credentials come as `null` without the capability their description names (`public_vpn_login` and `public_vpn_password` - `network.view`; `hotspot_password` and `wifi_extender_password` - `device.manage`; `bootstrap_dongle.pbx_sip_user` - `call.make`), `public_vpn_server` is absent and `public_vpn_endpoint` is `null` without `network.view`, and the delivery targets of a redirection (`url`, `telegram_chat_ids`, `email`, `emails` in `params`) are absent without `automation.manage`. `GET /file/{file_id}` serves a file by what refers to it: a call recording needs `call.view`, the audio of a call scenario or a mailing `automation.view`.
 
+    ## Subscription
+
+    The API works only for modems with an active subscription; a trial counts as one (`is_tariff_package_active` or `is_trial` of the modem in `GET /dongle`). Without one an operation answers `400` with `error_message` `BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE`:
+
+    - when a modem the request names has no subscription: `dongle_id` in the path, the query or the body, `dongle_ids`, or the modem of an object the request names (a call, a mailing, a redirection - any modem of its condition, a call scenario, a follow-up SMS setting, a SOCKS proxy, a file of a call, a call scenario or a mailing);
+    - on any operation, the data not bound to a modem included (contacts, contact groups, temporary files, generated speech), when no modem of the organization has a subscription.
+
+    A list leaves out the objects of modems without a subscription. `GET /dongle` and `GET /dongle/{dongle_id}` always answer, so an integration sees which modems are paid, and `GET /plan` takes no key and is not gated. A modem of another organization or an unknown one keeps the `*_NOT_FOUND*` answer of the operation. The cabinet keeps working without a subscription, and paying for the modem there opens the API again at once.
+
     ## Rate limits
 
     Requests made with an API key of the form `tlk_...` are limited per key and per minute, reads and writes apart: a read is a GET request, a write is any other method. A key may make 600 reads and 120 writes a minute; the minute is a fixed clock minute shared by all operations of this document. A request over the budget answers `429` with `error_message` `ORGANIZATION_API_KEY_RATE_LIMIT_EXCEEDED` and the `Retry-After` header: the number of seconds (1-60) until the minute ends and the budget starts again. A refused request still counts. A command sent to a modem with POST (for example `POST /dongle/{dongle_id}/mobile-network-info`) spends the write budget.
 
-    The legacy user key is not rate limited.
+    The legacy user key spends the request budget of its owner: 1200 requests a minute per person, shared with the person's own requests from the cabinet and the app. It counts on the operations with `x-served-by: backend-api`; the minute is a fixed clock minute. A request over the budget answers `429` with `error_message` `RATE_LIMIT_EXCEEDED` and the `Retry-After` header: the number of seconds (1-60) until the minute ends.
 
     ## Conventions
 
@@ -46,33 +55,33 @@ info:
     - **Errors** have one body for every operation, `ErrorResponseObject`: `{"is_successful": false, "code": <HTTP status>, "error_message": "<CODE>", "error_details": ["..."], "request_id": "..."}`. Act on `error_message`; `error_details` is human-readable text and may be empty; quote `request_id` to support. `x-error-codes` of an operation lists the `error_message` values specific to it; the ones below can come from any operation.
     - **Status codes**:
       - `400` - the request is invalid (`REQUEST_VALIDATION_EXCEPTION` and the codes of the operation), or an object it names is unknown or belongs to another account (an `error_message` with `NOT_FOUND`, for example `CONTACT_NOT_FOUND_EXCEPTION`; v1 answers 400, not 404, for a missing object);
-      - `401` - the `auth-key` is missing, unknown, revoked or expired, or the account behind it may not act: the key of an organization whose owner account is blocked answers `UNAUTHORIZED_EXCEPTION` (not `403`); a legacy user key of an account that is not active answers `USER_NOT_ACTIVE` on the operations with `x-served-by: backend` and `UNAUTHORIZED_EXCEPTION` on the others;
+      - `401` - the `auth-key` is missing (except on `GET /plan`), unknown, revoked or expired, or the account behind it may not act: the key of an organization whose owner account is blocked answers `UNAUTHORIZED_EXCEPTION` (not `403`); a legacy user key of an account that is not active answers `USER_NOT_ACTIVE` on the operations with `x-served-by: backend` and `UNAUTHORIZED_EXCEPTION` on the others;
       - `403` - `PUBLIC_API_ROUTE_FORBIDDEN`: the request is outside the public API (for example another HTTP method on a public path), and the field refusals an operation names; `ORGANIZATION_CAPABILITY_FORBIDDEN`: the role of the key does not have the `x-required-capability` of the operation (see Roles and capabilities); `ORGANIZATION_ACCESS_FORBIDDEN`: the `organization-id` header names another organization (see Authentication);
       - `404` - `ROUTE_NOT_FOUND`: the path is not an operation of the API (and the few operations that say so);
       - `405` - `METHOD_NOT_ALLOWED`: a known path with a method no operation of the platform has;
       - `409` - where an operation says so;
-      - `429` - `ORGANIZATION_API_KEY_RATE_LIMIT_EXCEEDED` on any operation, with the `Retry-After` header (see Rate limits); `POST /file/generate-speech` also answers `RATE_LIMIT_EXCEEDED` when its daily limit is spent.
+      - `429` - `ORGANIZATION_API_KEY_RATE_LIMIT_EXCEEDED` on any operation, with the `Retry-After` header (see Rate limits); a legacy user key whose owner spent the request budget answers `RATE_LIMIT_EXCEEDED` with `Retry-After` on the operations with `x-served-by: backend-api` (see Rate limits); `POST /file/generate-speech` also answers `RATE_LIMIT_EXCEEDED` when its daily limit is spent;
+      - `503` - where an operation says so (`PLAN_CATALOG_UNAVAILABLE` of `GET /plan`): retry later.
 
-      A 5xx answer is a failure on the server, not an outcome of the contract: retry later and quote `request_id` if it persists.
+      Any other 5xx answer is a failure on the server, not an outcome of the contract: retry later and quote `request_id` if it persists.
     - **Pagination**: `page` is 0-based (minimum 0), `limit` is 1 to 1000 (50 when only `page` is sent); a value outside the range answers 400. `limit` alone returns the first page of that size. Without `page` and `limit` a list returns every item, except `GET /mailing`, `GET /sms` and `GET /dongle/{dongle_id}/sms`, which then return the first 50. A paginated answer carries `total_count`.
     - **Sorting**: `order_by` (a camelCase attribute from the list of the operation) and `order` (`asc` or `desc`) go together; an unknown value of either answers 400. Without them every list is newest first: `created_at` descending, then the id descending, unless the operation says otherwise (`GET /dongle/{dongle_id}/statistic` is oldest first).
     - **Arrays** in the query are sent repeated with square brackets: `dongle_ids[]=1&dongle_ids[]=2`.
     - **Dates**: a date filter in the query takes `YYYY-MM-DD HH:MM:SS` in UTC or an RFC 3339 date-time with an offset (`2026-11-09T12:42:00Z`, `2026-11-09T15:42:00+03:00`, fractional seconds allowed; percent-encode `+` as `%2B`); any other value answers 400 `PARSING_DATE_TIME_EXCEPTION`. A request body field takes `YYYY-MM-DD HH:MM:SS` in UTC as the field says. Dates in answers are `YYYY-MM-DD HH:MM:SS` with optional fractional seconds (`.ffffff`), in UTC, without an offset.
     - `x-served-by` on an operation names the backend that implements it; it changes nothing for the client.
-    - `x-required-capability` on an operation names the capability the role of an organization API key needs for it (see Roles and capabilities): a string, or a list when the operation needs all of several.
+    - `x-required-capability` on an operation names the capability the role of an organization API key needs for it (see Roles and capabilities): a string, or a list when the operation needs all of several. `GET /plan` needs no key and has none.
     - `x-min-firmware` on an operation that depends on the modem firmware names the lowest firmware version (`X.Y.Z`) that supports it; the description of the operation says what an older firmware answers. The firmware version of a modem is `firmware_version` in `GET /dongle`.
 
     ## Versioning
 
-    `info.version` follows semver. A patch release changes texts and examples only. A minor release is additive: a new operation, a new optional parameter or body field, a new response field, a new enum value (announced in the changelog - strict clients should tolerate unknown values). Anything that removes or renames an operation, a parameter or a field, changes a type or nullability, makes a request field required, drops a field from `required`, removes an enum value or changes the status or `error_message` of an existing outcome is a major release, announced in advance. An operation or field on its way out is marked `deprecated: true`; its removal is announced with an `x-sunset: YYYY-MM-DD` date at least three months ahead, and it is removed in a major release only. The changelog is [CHANGELOG.md](https://github.com/teleleo-com/teleleo-openapi/blob/main/CHANGELOG.md) in the teleleo-openapi repository.
+    `info.version` follows semver. A patch release changes texts and examples only. A minor release is additive: a new operation, a new optional parameter or body field, a new response field, a new enum value (announced in the changelog - strict clients should tolerate unknown values). Anything that removes or renames an operation, a parameter or a field, changes a type or nullability, makes a request field required, drops a field from `required`, removes an enum value or changes the status or `error_message` of an existing outcome is a major release, announced in advance. An operation or field on its way out is marked `deprecated: true`; its removal is announced with an `x-sunset: YYYY-MM-DD` date at least three months ahead, and it is removed in a major release only. The changelog is `CHANGELOG-public-api.md` next to this file in the backend repository.
   contact:
     name: Teleleo support
     email: support@teleleo.com
     url: https://teleleo.com
   license:
-    name: MIT
-    url: https://github.com/teleleo-com/teleleo-openapi/blob/main/LICENSE
-  version: 1.2.0
+    name: Proprietary
+  version: 1.3.0
 servers:
 - url: https://app.teleleo.com/react_api
   description: API server
@@ -211,6 +220,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - PARSING_DATE_TIME_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -251,6 +261,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - CALL_TRANSCRIPT_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -360,6 +371,7 @@ paths:
         example: desc
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -399,6 +411,7 @@ paths:
       - CONTACT_ERROR_IDENTIFIER_ALREADY_EXISTS_SAME_NAME
       - CONTACT_ERROR_IDENTIFIER_ALREADY_EXISTS_SAME_NUMBER
       - CONTACT_MANAGEMENT_INVALID_CONTACT_GROUP_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -439,6 +452,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - CONTACT_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -490,6 +504,7 @@ paths:
       - CONTACT_ERROR_IDENTIFIER_ALREADY_EXISTS_SAME_NAME
       - CONTACT_ERROR_IDENTIFIER_ALREADY_EXISTS_SAME_NUMBER
       - CONTACT_MANAGEMENT_INVALID_CONTACT_GROUP_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -531,6 +546,7 @@ paths:
       - CONTACT_NOT_FOUND_EXCEPTION
       - CONTACT_ERROR_REDIRECTS_ARE_PRESENT_WHILE_DELETING_CONTACT
       - CONTACT_ERROR_MAILINGS_ARE_PRESENT_WHILE_DELETING_CONTACT
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -613,6 +629,7 @@ paths:
         example: desc
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -647,6 +664,7 @@ paths:
       - REQUEST_VALIDATION_EXCEPTION
       - CONTACT_GROUP_ERROR_WITH_SAME_NAME_ALREADY_EXIST
       - CONTACT_GROUP_ERROR_INVALID_CONTACT
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -687,6 +705,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - CONTACT_GROUP_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -733,6 +752,7 @@ paths:
       - CONTACT_GROUP_NOT_FOUND_EXCEPTION
       - CONTACT_GROUP_ERROR_WITH_SAME_NAME_ALREADY_EXIST
       - CONTACT_GROUP_ERROR_INVALID_CONTACT
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -774,6 +794,7 @@ paths:
       - CONTACT_GROUP_NOT_FOUND_EXCEPTION
       - CONTACT_GROUP_ERROR_REDIRECTS_ARE_PRESENT_WHILE_DELETING_CONTACT_GROUP
       - CONTACT_GROUP_ERROR_MAILINGS_ARE_PRESENT_WHILE_DELETING_CONTACT_GROUP
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -847,7 +868,7 @@ paths:
           type: boolean
       - name: is_short
         in: query
-        description: 'Short mode: only dongle_id, name, number, is_trial, is_tariff_package_active, dongle_online_status, dongle_online_error_code_id, dongle_call_type_id and is_wifi_extender_processing per modem; the cheapest call, also fit to check that the key works.'
+        description: 'Short mode: only dongle_id, name, number, is_trial, is_tariff_package_active, is_lifetime, dongle_online_status, dongle_online_error_code_id, dongle_call_type_id and is_wifi_extender_processing per modem; the cheapest call, also fit to check that the key works.'
         schema:
           type: boolean
       - name: is_tariff_package_active
@@ -902,7 +923,7 @@ paths:
       - Dongle
       summary: Reboot modem
       operationId: rebootDongle
-      description: '200 means the reboot is accepted, not done: dongle_online_status becomes 7 (REBOOTING) at once and goes back to an online or offline status when the modem returns. A repeated call while a reboot is in progress (about 180 s for the API stage, then the SMS stage) is a no-op that also answers 200. The reboot is accepted regardless of the subscription and of the online state; track progress through dongle_online_status in GET /dongle or GET /dongle/{dongle_id}.'
+      description: '200 means the reboot is accepted, not done: dongle_online_status becomes 7 (REBOOTING) at once and goes back to an online or offline status when the modem returns. A repeated call while a reboot is in progress (about 180 s for the API stage, then the SMS stage) is a no-op that also answers 200. The reboot is accepted regardless of the online state (the subscription is needed, see Subscription); track progress through dongle_online_status in GET /dongle or GET /dongle/{dongle_id}.'
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -921,6 +942,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - DONGLE_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1095,6 +1117,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - PARSING_DATE_TIME_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1132,7 +1155,6 @@ paths:
       - PARSING_DATE_TIME_EXCEPTION
       - MAILING_MANAGEMENT_INVALID_STATUS_FOR_CREATE
       - MAILING_MANAGEMENT_INVALID_SCHEDULED_AT
-      - MAILING_MANAGEMENT_DONGLE_TARIFF_INVALID
       - MAILING_MANAGEMENT_INVALID_PHONE
       - MAILING_MANAGEMENT_NO_RECIPIENTS
       - MAILING_MANAGEMENT_CONTACT_NOT_FOUND
@@ -1141,6 +1163,7 @@ paths:
       - TMP_FILE_NOT_FOUND
       - DONGLE_FIRMWARE_UPDATING_EXCEPTION
       - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1190,7 +1213,6 @@ paths:
       - PARSING_DATE_TIME_EXCEPTION
       - MAILING_MANAGEMENT_INVALID_STATUS_FOR_CREATE
       - MAILING_MANAGEMENT_INVALID_SCHEDULED_AT
-      - MAILING_MANAGEMENT_DONGLE_TARIFF_INVALID
       - MAILING_MANAGEMENT_INVALID_PHONE
       - MAILING_MANAGEMENT_NO_RECIPIENTS
       - MAILING_MANAGEMENT_CONTACT_NOT_FOUND
@@ -1198,6 +1220,7 @@ paths:
       - MAILING_MANAGEMENT_DONGLE_SMS_LIMIT_EXCEEDED
       - DONGLE_FIRMWARE_UPDATING_EXCEPTION
       - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1241,13 +1264,13 @@ paths:
       - PARSING_DATE_TIME_EXCEPTION
       - MAILING_MANAGEMENT_INVALID_STATUS_FOR_CREATE
       - MAILING_MANAGEMENT_INVALID_SCHEDULED_AT
-      - MAILING_MANAGEMENT_DONGLE_TARIFF_INVALID
       - MAILING_MANAGEMENT_INVALID_PHONE
       - MAILING_MANAGEMENT_NO_RECIPIENTS
       - MAILING_MANAGEMENT_CONTACT_NOT_FOUND
       - MAILING_MANAGEMENT_CONTACT_GROUP_NOT_FOUND
       - TMP_FILE_NOT_FOUND
       - DONGLE_FIRMWARE_UPDATING_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1300,6 +1323,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - MAILING_NOT_FOUND
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1348,7 +1372,6 @@ paths:
       - MAILING_MANAGEMENT_INVALID_STATUS_FOR_UPDATE
       - MAILING_MANAGEMENT_INVALID_STATUS_FOR_CANCEL
       - MAILING_MANAGEMENT_INVALID_STATUS_FOR_SOFT_DELETE
-      - MAILING_MANAGEMENT_DONGLE_TARIFF_INVALID
       - MAILING_MANAGEMENT_INVALID_PHONE
       - MAILING_MANAGEMENT_NO_RECIPIENTS
       - MAILING_MANAGEMENT_CONTACT_NOT_FOUND
@@ -1357,6 +1380,7 @@ paths:
       - TMP_FILE_NOT_FOUND
       - DONGLE_FIRMWARE_UPDATING_EXCEPTION
       - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1410,7 +1434,7 @@ paths:
       - MAILING_NOT_FOUND
       - MAILING_MANAGEMENT_INVALID_STATUS_FOR_HARD_DELETE
       - DONGLE_NOT_FOUND_EXCEPTION
-      - MAILING_MANAGEMENT_DONGLE_TARIFF_INVALID
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1518,6 +1542,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - PARSING_DATE_TIME_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1595,6 +1620,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - REDIRECTION_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1683,6 +1709,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - REDIRECTION_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1753,6 +1780,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - DONGLE_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1858,6 +1886,7 @@ paths:
       - REQUEST_VALIDATION_EXCEPTION
       - DONGLE_NOT_FOUND_EXCEPTION
       - USSD_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -1908,6 +1937,7 @@ paths:
       - REQUEST_VALIDATION_EXCEPTION
       - DONGLE_NOT_FOUND_EXCEPTION
       - USSD_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -2129,6 +2159,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - DONGLE_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -2179,6 +2210,7 @@ paths:
         example: 50
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -2214,6 +2246,7 @@ paths:
       - REQUEST_VALIDATION_EXCEPTION
       - CONTACT_IMPORT_ERROR_IDENTIFIER_EMPTY_DATA
       - CONTACT_GROUP_ERROR_WITH_SAME_NAME_ALREADY_EXIST
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -2317,6 +2350,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - PARSING_DATE_TIME_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -2408,6 +2442,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - CALL_SCENARIO_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -2512,6 +2547,7 @@ paths:
       - CALL_SCENARIO_NOT_FOUND_EXCEPTION
       - CALL_SCENARIO_MANAGEMENT_DONGLE_UNAVAILABLE_EXCEPTION
       - CALL_SCENARIO_MANAGEMENT_VERSION_CONFLICT_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -2629,6 +2665,7 @@ paths:
         example: desc
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -2709,6 +2746,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - FOLLOW_UP_SMS_SETTING_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -2846,6 +2884,7 @@ paths:
       - DONGLE_WIFI_CLIENT_LIST_DONGLE_BUSY_EXCEPTION
       - DONGLE_WIFI_CLIENT_LIST_NOT_SUPPORTED_EXCEPTION
       - DONGLE_WIFI_CLIENT_LIST_DONGLE_UNAVAILABLE_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -2860,7 +2899,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: 'No list from the modem. error_message: DONGLE_WIFI_CLIENT_LIST_DONGLE_OFFLINE_EXCEPTION, the modem is offline or rebooting, error_details holds its status; DONGLE_WIFI_CLIENT_LIST_DONGLE_BUSY_EXCEPTION, the modem is connecting, its number is being determined, it is installing a firmware update (which can last an hour or longer), it is switching the Wi-Fi extender, or its connection failed and starts again shortly, error_details holds its status; in both cases the modem is not asked. DONGLE_WIFI_CLIENT_LIST_NOT_SUPPORTED_EXCEPTION, the firmware of the modem is older than 4.5.8; DONGLE_WIFI_CLIENT_LIST_DONGLE_UNAVAILABLE_EXCEPTION, the modem gave no answer in 10 seconds, or a broken one.'
+          description: 'No list from the modem. error_message: DONGLE_WIFI_CLIENT_LIST_DONGLE_OFFLINE_EXCEPTION, the modem is offline or rebooting, error_details holds its status; DONGLE_WIFI_CLIENT_LIST_DONGLE_BUSY_EXCEPTION, the modem is connecting, its number is being determined, it is installing a firmware update, it is switching the Wi-Fi extender, or its connection failed and starts again shortly, error_details holds its status; in both cases the modem is not asked. DONGLE_WIFI_CLIENT_LIST_NOT_SUPPORTED_EXCEPTION, the firmware of the modem is older than 4.5.8; DONGLE_WIFI_CLIENT_LIST_DONGLE_UNAVAILABLE_EXCEPTION, the modem gave no answer in 10 seconds, or a broken one.'
           content:
             application/json:
               schema:
@@ -2895,6 +2934,7 @@ paths:
       - DONGLE_WIFI_ALREADY_IN_THE_SAME_STATUS_EXCEPTION
       - DONGLE_API_CONNECTION_EXCEPTION
       - DONGLE_API_HTTP_RESPONSE_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -2938,6 +2978,7 @@ paths:
       - DONGLE_WIFI_ALREADY_IN_THE_SAME_STATUS_EXCEPTION
       - DONGLE_API_CONNECTION_EXCEPTION
       - DONGLE_API_HTTP_RESPONSE_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -2987,6 +3028,7 @@ paths:
       - DONGLE_WIFI_INVALID_SSID_EXCEPTION
       - DONGLE_WIFI_INVALID_PASSWORD_EXCEPTION
       - DONGLE_WIFI_API_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -3080,6 +3122,7 @@ paths:
       - DONGLE_WIFI_EXTENDER_LOCKED_EXCEPTION
       - DONGLE_API_CONNECTION_EXCEPTION
       - DONGLE_API_HTTP_RESPONSE_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -3166,6 +3209,100 @@ paths:
       - REQUEST_VALIDATION_EXCEPTION
       - DONGLE_NOT_FOUND_EXCEPTION
       - DONGLE_SETTING_NOT_FOUND
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+  /dongle/{dongle_id}/setting/wifi-isolation:
+    put:
+      tags:
+      - Dongle
+      summary: Set Wi-Fi isolation
+      operationId: updateDongleWifiIsolation
+      description: 'Turns the Wi-Fi isolation of the modem on or off: devices on its Wi-Fi do not see each other or the computer on USB. The modem is asked for its mode first, and the mode is sent to it in the same request only when it reports another one. When the modem cannot be reached, answers an error, or loses the answer and then does not report the new mode, the mode stays as it was and the answer is 400 DONGLE_WIFI_API_EXCEPTION. On a loaded modem the request takes up to 45 seconds. Shown as dongle_setting.is_wifi_isolation_enabled in GET /dongle. Available from modem firmware 5.1.0; with older firmware the mode is only saved and the answer is 200: the modem gets it when it connects with 5.1.0 or newer.'
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: device.manage
+      x-min-firmware: '5.1.0'
+      parameters:
+      - name: dongle_id
+        in: path
+        description: ID of the dongle
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDongleWifiIsolationRequest'
+      x-error-codes:
+      - REQUEST_VALIDATION_EXCEPTION
+      - DONGLE_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - DONGLE_SETTING_NOT_FOUND
+      - DONGLE_WIFI_API_EXCEPTION
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+  /dongle/{dongle_id}/setting/usb-gateway:
+    put:
+      tags:
+      - Dongle
+      summary: Set USB gateway mode
+      operationId: updateDongleUsbGateway
+      description: 'Makes the modem the gateway of the computer plugged into it over USB, or not; off by default; shown as dongle_setting.is_usb_gateway_enabled in GET /dongle. The value is sent to the modem at once: if the modem cannot be reached or rejects the command, the saved value is put back (400 DONGLE_SETTING_API_EXCEPTION); if the firmware of the modem cannot turn the gateway off, it is put back too (400 DONGLE_SETTING_USB_GATEWAY_NOT_SUPPORTED). The modem takes the setting with a reboot: after a change it reboots to apply it, even while a reboot is already in progress (dongle_online_status 7 while it reboots). A value equal to the saved one is checked with the modem; it is sent, and applied by a reboot, only when the modem reports another one. When the modem cannot be reached for that check, the answer is 400 DONGLE_SETTING_API_EXCEPTION as well. The modem reports the mode it has saved, not the one in effect: to apply a mode it has saved, reboot it (POST /dongle/{dongle_id}/reboot). Available from modem firmware 5.1.0; older firmware answers 400 DONGLE_SETTING_API_EXCEPTION.'
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: device.manage
+      x-min-firmware: '5.1.0'
+      parameters:
+      - name: dongle_id
+        in: path
+        description: ID of the dongle
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDongleUsbGatewayRequest'
+      x-error-codes:
+      - REQUEST_VALIDATION_EXCEPTION
+      - DONGLE_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - DONGLE_SETTING_NOT_FOUND
+      - DONGLE_SETTING_API_EXCEPTION
+      - DONGLE_SETTING_USB_GATEWAY_NOT_SUPPORTED
       responses:
         '200':
           description: successful operation
@@ -3214,6 +3351,7 @@ paths:
       - DONGLE_NOT_FOUND_EXCEPTION
       - DONGLE_MANUAL_PHONE_DETERMINATION_NUMBER_EXCEPTION
       - DONGLE_MANUAL_PHONE_DETERMINATION_ALREADY_IN_PROGRESS_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -3297,6 +3435,7 @@ paths:
       - REQUEST_VALIDATION_EXCEPTION
       - DONGLE_NOT_FOUND_EXCEPTION
       - DONGLE_PUBLIC_VPN_ALREADY_DISABLED_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -3364,7 +3503,8 @@ paths:
       - auth-key: []
       x-served-by: backend-api
       x-required-capability: network.view
-      x-error-codes: []
+      x-error-codes:
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -3415,6 +3555,7 @@ paths:
         example: 10
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -3493,6 +3634,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - DONGLE_SOCKS_PROXY_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -3585,6 +3727,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - DONGLE_SOCKS_PROXY_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -3621,6 +3764,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - FILE_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: The file itself, not JSON. Content-Type is the type the file was stored with (for example audio/wav, audio/mpeg, application/pdf, image/png); application/octet-stream when the storage knows none.
@@ -3664,6 +3808,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - TMP_FILE_NOT_FOUND
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: The file itself, not JSON. Content-Type is the type the file was stored with (for example audio/wav, audio/mpeg, application/pdf, image/png); application/octet-stream when the storage knows none.
@@ -3792,6 +3937,7 @@ paths:
       - REQUEST_VALIDATION_EXCEPTION
       - PARSING_DATE_TIME_EXCEPTION
       - SMS_ERROR_IDENTIFIER_INVALID_SMS_TYPE
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -3816,7 +3962,7 @@ paths:
       description: One modem of the account with its counters and hardware identity.
       security:
       - auth-key: []
-      x-served-by: backend
+      x-served-by: backend-api
       x-required-capability: device.view
       parameters:
       - name: dongle_id
@@ -3851,10 +3997,10 @@ paths:
       - Dongle
       summary: Update modem
       operationId: updateDongle
-      description: 'Only the listed body fields are read; unknown fields are ignored. An omitted field keeps its value. The billing fields tariff_package_id, is_tariff_package_enabled, order_dongle_id, is_deleted and is_active and the field imei_fake are outside the public API: a body with any of them is refused as a whole with 403 PUBLIC_API_FIELD_FORBIDDEN.'
+      description: 'Only the listed body fields are read; unknown fields are ignored. An omitted field keeps its value. The billing fields tariff_package_id, is_tariff_package_enabled, order_dongle_id, is_deleted and is_active and the field imei_fake are outside the public API: a body with any of them is refused as a whole with 403 PUBLIC_API_FIELD_FORBIDDEN, whatever the role of the key. Switching dongle_call_type_id to 1 (SIP) takes the call scenario off the modem first: a modem that does not take it off answers 400 DONGLE_ERROR_CALL_SCENARIO_NOT_REMOVED, and nothing is changed.'
       security:
       - auth-key: []
-      x-served-by: backend
+      x-served-by: backend-api
       x-required-capability: device.manage
       parameters:
       - name: dongle_id
@@ -3875,7 +4021,9 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - DONGLE_ERROR_DONGLE_NOT_FOUND
+      - DONGLE_ERROR_CALL_SCENARIO_NOT_REMOVED
       - PUBLIC_API_FIELD_FORBIDDEN
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4027,6 +4175,7 @@ paths:
             value: 1
       x-error-codes:
       - SMS_ERROR_ERROR_SMS_NOT_FOUND
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4087,6 +4236,7 @@ paths:
       - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       - SMS_ERROR_IDENTIFIER_INVALID_SCHEDULED_AT
       - PARSING_DATE_TIME_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4135,6 +4285,7 @@ paths:
             value: 1
       x-error-codes:
       - SMS_ERROR_ERROR_SMS_NOT_FOUND
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4182,6 +4333,7 @@ paths:
       - CALL_ERROR_IDENTIFIER_EMPTY_FIELDS
       - CALL_ERROR_INVALID_RECEIVER_NUMBER
       - CONTACT_ERROR_IDENTIFIER_CONTACT_NOT_FOUND
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4231,6 +4383,7 @@ paths:
             value: 1
       x-error-codes:
       - CALL_ERROR_ERROR_CALL_NOT_FOUND
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4279,6 +4432,7 @@ paths:
             value: 1
       x-error-codes:
       - CALL_ERROR_ERROR_CALL_NOT_FOUND
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4320,6 +4474,7 @@ paths:
       - DONGLE_ERROR_DONGLE_NOT_FOUND
       - DONGLE_MANAGEMENT_API_ERROR_IDENTIFIER_HTTP_RESPONSE
       - DONGLE_MANAGEMENT_API_ERROR_IDENTIFIER_INVALID_CONTENT
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4396,6 +4551,7 @@ paths:
         explode: true
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4435,6 +4591,7 @@ paths:
             value: 1
       x-error-codes:
       - PBX_SIP_ERROR_IDENTIFIER_CANT_FIND_PBX_USER
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4495,6 +4652,7 @@ paths:
       x-error-codes:
       - PARSING_DATE_TIME_EXCEPTION
       - DONGLE_ERROR_DONGLE_NOT_FOUND
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4535,6 +4693,7 @@ paths:
       - FILE_ERROR_CONVERT_TO_DONGLE_AUDIO
       - FILE_ERROR_DONGLE_AUDIO_TOO_LARGE
       - FILE_ERROR_IDENTIFIER_UNKNOWN_SCENARIO
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4573,6 +4732,7 @@ paths:
       - FILE_GENERATE_SPEECH_IDENTIFIER_NOT_ALLOWED_VOICE
       - FILE_GENERATE_SPEECH_IDENTIFIER_NOT_ALLOWED_LANGUAGE
       - FILE_GENERATE_SPEECH_IDENTIFIER_LONG_TEXT
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
           description: successful operation
@@ -4591,6 +4751,53 @@ paths:
           headers:
             Retry-After:
               description: With ORGANIZATION_API_KEY_RATE_LIMIT_EXCEEDED, the seconds (1-60) until the minute ends and the budget starts again.
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+  /plan:
+    get:
+      tags:
+      - Plan
+      summary: List plans and prices
+      operationId: getPlanList
+      description: 'The prices of Teleleo and what each plan or product includes, in one currency: the subscriptions of the cabinet (monthly and yearly, paid per modem) and the products of the store (the modem alone and the modem with months of subscription). Public, the one operation without a key: no auth-key is needed, but a key sent with it must be valid, or the answer is 401. A subscription costs what the cabinet charges for it; a product costs what the store asks in that currency, with the store page in url. The answer is cached for 5 minutes, so a new price shows within 5 minutes. When the prices cannot be read, the last good answer is served for up to 24 hours (updated_at tells how old it is); with none, 503 PLAN_CATALOG_UNAVAILABLE.'
+      security: []
+      x-served-by: backend-api
+      parameters:
+      - name: currency
+        in: query
+        description: The currency of the prices. Any other value answers 400 PLAN_CURRENCY_NOT_SUPPORTED.
+        schema:
+          type: string
+          enum:
+          - GBP
+          - EUR
+          default: GBP
+        example: EUR
+      x-error-codes:
+      - PLAN_CURRENCY_NOT_SUPPORTED
+      - PLAN_CATALOG_UNAVAILABLE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: 'Service unavailable: PLAN_CATALOG_UNAVAILABLE, the prices cannot be read now and no answer of the last 24 hours is left to serve. Retry after the seconds of the Retry-After header.'
+          headers:
+            Retry-After:
+              description: The seconds (1-60) until the prices are read again.
               schema:
                 type: integer
                 minimum: 1
@@ -5458,6 +5665,7 @@ components:
       - public_vpn_password
       - is_mute_incoming_call
       - is_trial
+      - is_lifetime
       - trial_end
       - last_online_at
       - dongle_online_error_code_id
@@ -5579,6 +5787,10 @@ components:
         is_trial:
           type: boolean
           example: true
+        is_lifetime:
+          description: The subscription of the modem is lifetime (a modem bought in the store with one) - it never ends and is never billed. `is_tariff_package_active` is true; `tariff_package_id`, `tariff_package_end` and `trial_end` are null; `is_trial` and `is_tariff_package_enabled` are false.
+          type: boolean
+          example: false
         trial_end:
           type: string
           description: UTC, `YYYY-MM-DD HH:MM:SS[.ffffff]`.
@@ -5612,12 +5824,12 @@ components:
           example: extender_password
           nullable: true
         wifi_extender_mode:
-          description: Wi-Fi extender mode of the modem. Returned by the operations served by backend-api (GET /dongle, the nested dongle of mailings); the operations served by backend return the same value as dongle_wifi_extender_mode_id.
+          description: Wi-Fi extender mode of the modem. Returned in the dongle nested in a mailing by the operations served by backend-api; GET /dongle/{dongle_id}, PUT /dongle/{dongle_id} and the operations served by backend return the same value as dongle_wifi_extender_mode_id.
           type: integer
           example: 1
           nullable: true
         dongle_wifi_extender_mode_id:
-          description: Wi-Fi extender mode of the modem as GET /dongle/{dongle_id} and PUT /dongle/{dongle_id} return it (the column name); the operations served by backend-api return it as wifi_extender_mode.
+          description: Wi-Fi extender mode of the modem as GET /dongle/{dongle_id} and PUT /dongle/{dongle_id} return it (the column name); the dongle nested in a mailing carries it as wifi_extender_mode when the operation is served by backend-api.
           type: integer
           example: 1
           nullable: true
@@ -5630,21 +5842,29 @@ components:
           description: True while a wifi extender enable/disable command is being processed by the modem.
           example: false
         dongle_setting:
-          description: 'Per-modem settings the client may see. Returned by GET /dongle only, and only in full mode: absent - not null - in is_short mode and when the modem has no settings.'
+          description: 'Per-modem settings the client may see. Returned by GET /dongle/{dongle_id} and PUT /dongle/{dongle_id}; absent - not null - when the modem has no settings, and in the dongle nested in other objects.'
           properties:
             is_offline_notification_enabled:
               description: Email the owner when the modem goes offline. Written via PUT /dongle/{dongle_id}/setting/offline-notification.
               type: boolean
               example: true
+            is_usb_gateway_enabled:
+              description: The modem is the gateway (default route and DNS) of the computer plugged into it over USB. Off by default. Takes effect from modem firmware 5.1.0 (firmware_version); older firmware is always the gateway. Written via PUT /dongle/{dongle_id}/setting/usb-gateway.
+              type: boolean
+              example: false
+            is_wifi_isolation_enabled:
+              description: The saved Wi-Fi isolation mode of the modem; true means devices on its Wi-Fi do not see each other or the computer on USB. Applied by modem firmware 5.1.0 or newer; older firmware does not isolate, whatever the value. Written via PUT /dongle/{dongle_id}/setting/wifi-isolation.
+              type: boolean
+              example: true
           type: object
         public_vpn_endpoint:
-          description: Use public_vpn_server.address. Returned by GET /dongle only, in full mode; null when the role of the key has no network.view.
+          description: Use public_vpn_server.address. Returned by GET /dongle/{dongle_id} and PUT /dongle/{dongle_id}, absent in the dongle nested in other objects; null when the role of the key has no network.view.
           type: string
           example: gw.teleleo.com
           nullable: true
           deprecated: true
         public_vpn_server:
-          description: 'VPN gateway the client connects to with public_vpn_login and public_vpn_password, the same for every dongle. Returned by GET /dongle only, and only in full mode: absent - not null - in is_short mode and when the role of the key has no network.view.'
+          description: 'VPN gateway the client connects to with public_vpn_login and public_vpn_password, the same for every dongle. Returned by GET /dongle/{dongle_id} and PUT /dongle/{dongle_id}: absent - not null - in the dongle nested in other objects and when the role of the key has no network.view.'
           required:
           - type
           - address
@@ -5705,6 +5925,7 @@ components:
       - number
       - is_trial
       - is_tariff_package_active
+      - is_lifetime
       - dongle_online_status
       - dongle_online_error_code_id
       - dongle_call_type_id
@@ -5799,6 +6020,9 @@ components:
           type: boolean
         is_trial:
           type: boolean
+        is_lifetime:
+          description: The subscription of the modem is lifetime - it never ends and is never billed (`tariff_package_end` and `trial_end` are null, `is_tariff_package_active` is true).
+          type: boolean
         trial_end:
           type: string
           description: UTC, `YYYY-MM-DD HH:MM:SS[.ffffff]`.
@@ -5841,7 +6065,7 @@ components:
           - 5
           - 6
           - 7
-          description: '1: Offline, 2: Online processing (connecting), 3: Error (see dongle_online_error_code_id), 4: Manual phone determination, 5: Online, 6: Updating, 7: Rebooting (set at once by POST /dongle/{dongle_id}/reboot). Null when not set.'
+          description: '1: Offline, 2: Online processing (connecting), 3: Error (see dongle_online_error_code_id), 4: Manual phone determination, 5: Online, 6: Updating, 7: Rebooting (set at once by POST /dongle/{dongle_id}/reboot and by PUT /dongle/{dongle_id}/setting/usb-gateway when it sends the mode to the modem). Null when not set.'
         is_wifi_extender_processing:
           type: boolean
         sms_outgoing:
@@ -5896,6 +6120,11 @@ components:
           type: object
           properties:
             is_offline_notification_enabled:
+              type: boolean
+            is_usb_gateway_enabled:
+              type: boolean
+              description: The modem is the gateway (default route and DNS) of the computer plugged into it over USB. Off by default. Takes effect from modem firmware 5.1.0 (firmware_version); older firmware is always the gateway. Written via PUT /dongle/{dongle_id}/setting/usb-gateway.
+            is_wifi_isolation_enabled:
               type: boolean
       type: object
     DongleListResponse:
@@ -5999,7 +6228,7 @@ components:
       - 3
       - 4
     DongleOnlineStatusEnum:
-      description: '1: Offline, 2: Online processing (connecting), 3: Error (see dongle_online_error_code_id), 4: Manual phone determination, 5: Online, 6: Updating, 7: Rebooting (set at once by POST /dongle/{dongle_id}/reboot)'
+      description: '1: Offline, 2: Online processing (connecting), 3: Error (see dongle_online_error_code_id), 4: Manual phone determination, 5: Online, 6: Updating, 7: Rebooting (set at once by POST /dongle/{dongle_id}/reboot and by PUT /dongle/{dongle_id}/setting/usb-gateway when it sends the mode to the modem)'
       type: integer
       enum:
       - 1
@@ -6609,6 +6838,134 @@ components:
         data:
           $ref: '#/components/schemas/PbxSipUser'
       type: object
+    PlanCatalog:
+      description: The prices of Teleleo in one currency and what each plan or product includes (see GET /plan).
+      required:
+      - currency
+      - subscriptions
+      - products
+      - updated_at
+      properties:
+        currency:
+          type: string
+          description: The currency of every price of the answer.
+          enum:
+          - GBP
+          - EUR
+          example: GBP
+        subscriptions:
+          type: array
+          description: The subscriptions of the cabinet, in the order Teleleo shows them; monthly before yearly unless that order says otherwise.
+          items:
+            $ref: '#/components/schemas/PlanSubscription'
+        products:
+          type: array
+          description: The products of the store, the modem alone first (subscription_months null), then by subscription_months ascending, then by title.
+          items:
+            $ref: '#/components/schemas/PlanProduct'
+        updated_at:
+          type: string
+          description: When the prices of this answer were read; up to 24 hours old when they could not be read since (see GET /plan). UTC, `YYYY-MM-DD HH:MM:SS[.ffffff]`.
+          pattern: ^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?$
+          example: '2026-11-30 21:00:00'
+      type: object
+    PlanListResponse:
+      properties:
+        data:
+          $ref: '#/components/schemas/PlanCatalog'
+      type: object
+    PlanProduct:
+      description: A product of the Teleleo store.
+      required:
+      - handle
+      - title
+      - price
+      - subscription_months
+      - features
+      - url
+      - is_available
+      properties:
+        handle:
+          type: string
+          description: The id of the product in the store; the last segment of url.
+          example: teleleo-modem
+        title:
+          type: string
+          description: The name of the product in the store.
+          example: Teleleo Modem
+        price:
+          type: string
+          description: The lowest price of the product in the currency of the answer, a decimal with two digits after the point.
+          pattern: ^\d+\.\d{2}$
+          example: '35.00'
+        subscription_months:
+          type: integer
+          description: The months of subscription that come with the modem; null for the modem alone.
+          example: null
+          nullable: true
+        features:
+          type: array
+          description: What the product includes, one line each, in the order to show them; empty when the store does not describe it.
+          items:
+            type: string
+          example:
+          - 4G USB modem for your own SIM card
+        url:
+          type: string
+          description: The page of the product in the store.
+          format: uri
+          example: https://teleleo.com/products/teleleo-modem
+        is_available:
+          type: boolean
+          description: Whether the store sells the product now.
+          example: true
+      type: object
+    PlanSubscription:
+      description: A subscription of the cabinet; a subscription is paid per modem.
+      required:
+      - plan
+      - name
+      - period_type
+      - period
+      - price
+      - features
+      properties:
+        plan:
+          type: string
+          description: The plan.
+          enum:
+          - monthly
+          - yearly
+          example: monthly
+        name:
+          type: string
+          description: The name of the plan to show.
+          example: Monthly
+        period_type:
+          type: string
+          description: The unit of the billing period.
+          enum:
+          - month
+          - year
+          example: month
+        period:
+          type: integer
+          description: The length of the billing period, in period_type.
+          example: 1
+        price:
+          type: string
+          description: The price of one billing period in the currency of the answer, a decimal with two digits after the point.
+          pattern: ^\d+\.\d{2}$
+          example: '10.00'
+        features:
+          type: array
+          description: What the plan includes, one line each, in the order to show them; empty when Teleleo has not described the plan.
+          items:
+            type: string
+          example:
+          - SMS and calls of your SIM from the web and the app
+          - Forwarding of SMS and calls
+      type: object
     PublicVpnSession:
       required:
       - ip
@@ -6726,7 +7083,7 @@ components:
       type: object
       properties:
         email:
-          description: One e-mail address to deliver to (types 1 and 2).
+          description: One e-mail address to deliver to (types 1 and 2); an address with a control character, such as a line break, is refused.
           type: string
           example: ops@example.com
         emails:
@@ -6751,7 +7108,7 @@ components:
           description: Optional text stored with the redirection.
           type: string
         url:
-          description: URL that receives the event (types 4 and 5, required).
+          description: URL that receives the event (types 4 and 5, required); an http or https URL of a public host, so an address of a private network, a single-label or internal name and any other scheme are refused.
           type: string
           example: https://example.com/teleleo/sms
       additionalProperties: true
@@ -6809,7 +7166,7 @@ components:
           example: '2023-01-01 11:11:11'
           nullable: true
         callback_url:
-          description: Optional callback URL for status updates
+          description: Optional callback URL for status updates; an http or https URL of a public host, so an address of a private network, a single-label or internal name and any other scheme are a 400 SMS_ERROR_IDENTIFIER_INVALID_CALLBACK_URL.
           type: string
           format: uri
           example: https://example.com/callback
@@ -7232,10 +7589,18 @@ components:
       required:
       - is_enabled
       type: object
+    UpdateDongleWifiIsolationRequest:
+      properties:
+        is_enabled:
+          type: boolean
+          description: Isolate (true) or not (false) the devices on the Wi-Fi of the modem from each other and from the computer on USB
+      required:
+      - is_enabled
+      type: object
     UpdateDongleRequest:
       properties:
         name:
-          description: Display name of the modem.
+          description: Display name of the modem; an empty name, or one of spaces only, answers 400 REQUEST_VALIDATION_EXCEPTION.
           type: string
         number:
           description: 'Phone number of the SIM in international format. Omit the field to keep the current number: null does not clear it.'
@@ -7270,6 +7635,14 @@ components:
         allowed_ips:
         - 192.168.1.1
         - 10.0.0.1
+    UpdateDongleUsbGatewayRequest:
+      properties:
+        is_enabled:
+          type: boolean
+          description: 'True: the computer on USB goes online through the modem, with its default route and DNS. False (the default): the modem gives the computer an address only, without a gateway and DNS, and the computer keeps its own uplink.'
+      required:
+      - is_enabled
+      type: object
     UpdateFollowUpSmsSettingRequest:
       required:
       - dongle_id
@@ -7545,7 +7918,7 @@ components:
       type: apiKey
       in: header
       name: auth-key
-      description: 'An API key; reaches the operations of this document only. The organization API key (`tlk_...`) acts in its own organization with the rights of its role and is rate limited. The legacy user key (Settings - API key) is deprecated and will be removed in v2: it acts only in the personal organization of its owner, with every right of the owner, and is not rate limited.'
+      description: 'An API key; reaches the operations of this document only. The organization API key (`tlk_...`) acts in its own organization with the rights of its role and is rate limited. The legacy user key (Settings - API key) is deprecated and will be removed in v2: it acts only in the personal organization of its owner, with every right of the owner, and spends the request budget of its owner (see Rate limits).'
       x-deprecated: 'The legacy user key (Settings - API key) is deprecated and removed in v2; the organization API key is not.'
 tags:
 - name: Call
@@ -7576,3 +7949,5 @@ tags:
   description: Downloads, temporary audio uploads and text-to-speech.
 - name: Sip
   description: SIP accounts of the modems.
+- name: Plan
+  description: 'Prices of Teleleo: the subscriptions of the cabinet and the products of the store. Public, without a key.'
