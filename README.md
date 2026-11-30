@@ -2,9 +2,9 @@
 
 Teleleo is a platform for managing SIM-card modems from the cloud: SMS, calls, USSD, mailings, redirections, Wi-Fi, VPN and SOCKS proxy. This repository holds the official OpenAPI 3.0 description of the Teleleo REST API v1.
 
-- **Spec:** [`openapi.yaml`](openapi.yaml), version 1.0.0, 82 operations
+- **Spec:** [`openapi.yaml`](openapi.yaml), version 1.2.0, 84 operations
 - **Base URL:** `https://app.teleleo.com/react_api`
-- **Auth:** the `auth-key` header with the API key from the Teleleo cabinet (Settings → API key)
+- **Auth:** the `auth-key` header with an organization API key (`tlk_...`), created in the Teleleo cabinet in the team settings of the organization with a role: `owner`, `admin`, `member` or `viewer`. The personal key from Settings → API key still works but is deprecated and will be removed in v2
 
 ## SDKs
 
@@ -35,6 +35,8 @@ The full rules are in `info.description` of the spec. The ones a client needs mo
 - **Pagination:** `page` is 0-based, `limit` is 1 to 1000, a paginated answer carries `total_count`.
 - **Arrays in the query** are repeated with square brackets: `dongle_ids[]=1&dongle_ids[]=2`.
 - **Dates** in answers are `YYYY-MM-DD HH:MM:SS[.ffffff]` in UTC; date filters also take RFC 3339 with an offset.
+- **Rate limits:** an organization API key makes at most 600 reads (`GET`) and 120 writes a minute; above that the API answers `429` with `Retry-After`.
+- **Roles:** every operation names the capability it needs in `x-required-capability`; a key whose role lacks it gets `403 ORGANIZATION_CAPABILITY_FORBIDDEN`.
 
 ## Versioning
 

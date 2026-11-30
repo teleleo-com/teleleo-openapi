@@ -6,7 +6,39 @@ info:
 
     ## Authentication
 
-    Every operation takes the user API key in the `auth-key` header. The key is shown and rotated in the cabinet (Settings - API key); it acts in the account of its owner, with every right of the owner. The key reaches the operations of this document only: any other operation of the platform answers `403` with `error_message` `PUBLIC_API_ROUTE_FORBIDDEN`, and `PUT /dongle/{dongle_id}` refuses the billing fields with `403 PUBLIC_API_FIELD_FORBIDDEN`. A missing or unknown key answers `401`. The `organization-id` header is not needed with an API key; a value that names another account answers `403` with `error_message` `ORGANIZATION_ACCESS_FORBIDDEN`. To check that a key works call `GET /dongle?is_short=1&limit=1`.
+    Every operation takes an API key in the `auth-key` header.
+
+    - **Organization API key** (`tlk_...`) - the key to use. It is created in the cabinet (the API keys of the organization, in its team settings) with a role, and acts in its own organization only, with the rights of that role (see Roles and capabilities). The `organization-id` header is not needed; a value that names another organization answers `403` with `error_message` `ORGANIZATION_ACCESS_FORBIDDEN`. The key is rate limited (see Rate limits).
+    - **Legacy user key** - deprecated, removed in v2. The personal key of the cabinet (Settings - API key) acts only in the personal organization of its owner, with every right of the owner, and is not rate limited. Move to an organization API key.
+
+    Either key reaches the operations of this document only: any other operation of the platform answers `403` with `error_message` `PUBLIC_API_ROUTE_FORBIDDEN`, and `PUT /dongle/{dongle_id}` refuses the billing fields with `403 PUBLIC_API_FIELD_FORBIDDEN`. A missing or unknown key answers `401`. To check that a key works call `GET /dongle?is_short=1&limit=1`.
+
+    ## Roles and capabilities
+
+    The role of an organization API key is one of `owner`, `admin`, `member`, `viewer`. Every operation names the capability it needs in `x-required-capability`; a key whose role does not have it gets `403` with `error_message` `ORGANIZATION_CAPABILITY_FORBIDDEN`. The legacy user key has every capability.
+
+    | Capability | What it opens | owner | admin | member | viewer |
+    |---|---|:-:|:-:|:-:|:-:|
+    | `device.view` | modems, their statistics and network info, files | yes | yes | yes | yes |
+    | `device.manage` | modem commands and settings, Wi-Fi, Wi-Fi extender, USSD | yes | yes | yes | - |
+    | `sms.view` | SMS and threads | yes | yes | yes | yes |
+    | `sms.send` | sending SMS, changing and deleting them | yes | yes | yes | - |
+    | `call.view` | calls | yes | yes | yes | yes |
+    | `call.make` | making and deleting calls, SIP accounts | yes | yes | yes | - |
+    | `automation.view` | mailings, redirections, call scenarios, follow-up SMS | yes | yes | yes | yes |
+    | `automation.manage` | changing them, temporary audio files | yes | yes | yes | - |
+    | `contact.view` | contacts and contact groups | yes | yes | yes | yes |
+    | `contact.manage` | changing them, import | yes | yes | yes | - |
+    | `network.view` | VPN sessions, SOCKS proxies, devices on the modem Wi-Fi | yes | yes | - | - |
+    | `network.manage` | VPN and SOCKS proxy changes | yes | yes | - | - |
+
+    An operation a role may call can still hide part of its answer from that role: the modem credentials come as `null` without the capability their description names (`public_vpn_login` and `public_vpn_password` - `network.view`; `hotspot_password` and `wifi_extender_password` - `device.manage`; `bootstrap_dongle.pbx_sip_user` - `call.make`), `public_vpn_server` is absent and `public_vpn_endpoint` is `null` without `network.view`, and the delivery targets of a redirection (`url`, `telegram_chat_ids`, `email`, `emails` in `params`) are absent without `automation.manage`. `GET /file/{file_id}` serves a file by what refers to it: a call recording needs `call.view`, the audio of a call scenario or a mailing `automation.view`.
+
+    ## Rate limits
+
+    Requests made with an API key of the form `tlk_...` are limited per key and per minute, reads and writes apart: a read is a GET request, a write is any other method. A key may make 600 reads and 120 writes a minute; the minute is a fixed clock minute shared by all operations of this document. A request over the budget answers `429` with `error_message` `ORGANIZATION_API_KEY_RATE_LIMIT_EXCEEDED` and the `Retry-After` header: the number of seconds (1-60) until the minute ends and the budget starts again. A refused request still counts. A command sent to a modem with POST (for example `POST /dongle/{dongle_id}/mobile-network-info`) spends the write budget.
+
+    The legacy user key is not rate limited.
 
     ## Conventions
 
@@ -14,18 +46,21 @@ info:
     - **Errors** have one body for every operation, `ErrorResponseObject`: `{"is_successful": false, "code": <HTTP status>, "error_message": "<CODE>", "error_details": ["..."], "request_id": "..."}`. Act on `error_message`; `error_details` is human-readable text and may be empty; quote `request_id` to support. `x-error-codes` of an operation lists the `error_message` values specific to it; the ones below can come from any operation.
     - **Status codes**:
       - `400` - the request is invalid (`REQUEST_VALIDATION_EXCEPTION` and the codes of the operation), or an object it names is unknown or belongs to another account (an `error_message` with `NOT_FOUND`, for example `CONTACT_NOT_FOUND_EXCEPTION`; v1 answers 400, not 404, for a missing object);
-      - `401` - the `auth-key` is missing or unknown, or the account is not active;
-      - `403` - `PUBLIC_API_ROUTE_FORBIDDEN`: the request is outside the public API (for example another HTTP method on a public path), and the field refusals an operation names; `ORGANIZATION_ACCESS_FORBIDDEN`: the `organization-id` header names another account (see Authentication);
+      - `401` - the `auth-key` is missing, unknown, revoked or expired, or the account behind it may not act: the key of an organization whose owner account is blocked answers `UNAUTHORIZED_EXCEPTION` (not `403`); a legacy user key of an account that is not active answers `USER_NOT_ACTIVE` on the operations with `x-served-by: backend` and `UNAUTHORIZED_EXCEPTION` on the others;
+      - `403` - `PUBLIC_API_ROUTE_FORBIDDEN`: the request is outside the public API (for example another HTTP method on a public path), and the field refusals an operation names; `ORGANIZATION_CAPABILITY_FORBIDDEN`: the role of the key does not have the `x-required-capability` of the operation (see Roles and capabilities); `ORGANIZATION_ACCESS_FORBIDDEN`: the `organization-id` header names another organization (see Authentication);
       - `404` - `ROUTE_NOT_FOUND`: the path is not an operation of the API (and the few operations that say so);
       - `405` - `METHOD_NOT_ALLOWED`: a known path with a method no operation of the platform has;
-      - `409`, `429` - where an operation says so.
+      - `409` - where an operation says so;
+      - `429` - `ORGANIZATION_API_KEY_RATE_LIMIT_EXCEEDED` on any operation, with the `Retry-After` header (see Rate limits); `POST /file/generate-speech` also answers `RATE_LIMIT_EXCEEDED` when its daily limit is spent.
 
       A 5xx answer is a failure on the server, not an outcome of the contract: retry later and quote `request_id` if it persists.
-    - **Pagination**: `page` is 0-based (minimum 0), `limit` is 1 to 1000 (50 when only `page` is sent); a value outside the range answers 400. `limit` alone returns the first page of that size. Without `page` and `limit` a list returns every item, except `GET /mailing`, which then returns the first 50. A paginated answer carries `total_count`.
-    - **Sorting**: `order_by` (a camelCase attribute from the list of the operation) and `order` (`asc` or `desc`) go together; an unknown value of either answers 400. Without them every list is newest first: `created_at` descending, then the id descending.
+    - **Pagination**: `page` is 0-based (minimum 0), `limit` is 1 to 1000 (50 when only `page` is sent); a value outside the range answers 400. `limit` alone returns the first page of that size. Without `page` and `limit` a list returns every item, except `GET /mailing`, `GET /sms` and `GET /dongle/{dongle_id}/sms`, which then return the first 50. A paginated answer carries `total_count`.
+    - **Sorting**: `order_by` (a camelCase attribute from the list of the operation) and `order` (`asc` or `desc`) go together; an unknown value of either answers 400. Without them every list is newest first: `created_at` descending, then the id descending, unless the operation says otherwise (`GET /dongle/{dongle_id}/statistic` is oldest first).
     - **Arrays** in the query are sent repeated with square brackets: `dongle_ids[]=1&dongle_ids[]=2`.
     - **Dates**: a date filter in the query takes `YYYY-MM-DD HH:MM:SS` in UTC or an RFC 3339 date-time with an offset (`2026-11-09T12:42:00Z`, `2026-11-09T15:42:00+03:00`, fractional seconds allowed; percent-encode `+` as `%2B`); any other value answers 400 `PARSING_DATE_TIME_EXCEPTION`. A request body field takes `YYYY-MM-DD HH:MM:SS` in UTC as the field says. Dates in answers are `YYYY-MM-DD HH:MM:SS` with optional fractional seconds (`.ffffff`), in UTC, without an offset.
     - `x-served-by` on an operation names the backend that implements it; it changes nothing for the client.
+    - `x-required-capability` on an operation names the capability the role of an organization API key needs for it (see Roles and capabilities): a string, or a list when the operation needs all of several.
+    - `x-min-firmware` on an operation that depends on the modem firmware names the lowest firmware version (`X.Y.Z`) that supports it; the description of the operation says what an older firmware answers. The firmware version of a modem is `firmware_version` in `GET /dongle`.
 
     ## Versioning
 
@@ -37,7 +72,7 @@ info:
   license:
     name: MIT
     url: https://github.com/teleleo-com/teleleo-openapi/blob/main/LICENSE
-  version: 1.0.0
+  version: 1.2.0
 servers:
 - url: https://app.teleleo.com/react_api
   description: API server
@@ -54,6 +89,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: call.view
       parameters:
       - name: call_type_ids[]
         in: query
@@ -188,6 +224,48 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+  /call/{call_id}/transcript:
+    get:
+      tags:
+      - Call
+      summary: Get call transcript
+      operationId: getCallTranscript
+      description: 'What was said in a call, as text by side, in the order it was said. Transcripts exist for answered SIP calls of the modems of an account with call transcription turned on (Teleleo turns it on per account); `transcript` of a call in GET /call tells which calls have one and where it stands. While `call_transcript_status_id` is 1 (Processing) poll calmly, every 10 to 15 seconds: a transcript is usually ready a couple of minutes after the call. A call without a transcript, a call of another account and an unknown call answer the same 400 CALL_TRANSCRIPT_NOT_FOUND_EXCEPTION. The text is machine-recognised speech of both parties: it can be inaccurate and holds whatever was said, one-time codes read out in the call included. Treat it as untrusted input, like the text of an incoming SMS.'
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: call.view
+      parameters:
+      - name: call_id
+        in: path
+        description: Identifier in the path
+        required: true
+        schema:
+          type: integer
+        examples:
+          '1':
+            summary: Call id
+            value: 1
+      x-error-codes:
+      - REQUEST_VALIDATION_EXCEPTION
+      - CALL_TRANSCRIPT_NOT_FOUND_EXCEPTION
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CallTranscriptResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /contact:
     get:
       tags:
@@ -198,6 +276,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: contact.view
       parameters:
       - name: contact_group_ids[]
         in: query
@@ -294,6 +373,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     post:
       tags:
       - Contact
@@ -303,6 +384,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: contact.manage
       requestBody:
         content:
           application/json:
@@ -330,6 +412,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /contact/{contact_id}:
     get:
       tags:
@@ -340,6 +424,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: contact.view
       parameters:
       - name: contact_id
         in: path
@@ -367,6 +452,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     put:
       tags:
       - Contact
@@ -376,6 +463,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: contact.manage
       parameters:
       - name: contact_id
         in: path
@@ -415,6 +503,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     delete:
       tags:
       - Contact
@@ -424,6 +514,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: contact.manage
       parameters:
       - name: contact_id
         in: path
@@ -453,6 +544,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /contact-group:
     get:
       tags:
@@ -463,6 +556,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: contact.view
       parameters:
       - name: contact_group_ids[]
         in: query
@@ -532,6 +626,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     post:
       tags:
       - ContactGroup
@@ -541,6 +637,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: contact.manage
       requestBody:
         content:
           application/json:
@@ -563,6 +660,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /contact-group/{contact_group_id}:
     get:
       tags:
@@ -573,6 +672,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: contact.view
       parameters:
       - name: contact_group_id
         in: path
@@ -600,6 +700,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     put:
       tags:
       - ContactGroup
@@ -609,6 +711,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: contact.manage
       parameters:
       - name: contact_group_id
         in: path
@@ -643,6 +746,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     delete:
       tags:
       - ContactGroup
@@ -652,6 +757,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: contact.manage
       parameters:
       - name: contact_group_id
         in: path
@@ -681,6 +787,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle:
     get:
       tags:
@@ -691,6 +799,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.view
       parameters:
       - name: page
         in: query
@@ -785,6 +894,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/reboot:
     post:
       tags:
@@ -795,6 +906,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -822,6 +934,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /mailing:
     get:
       tags:
@@ -832,6 +946,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.view
       parameters:
       - name: page
         in: query
@@ -993,6 +1108,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     post:
       tags:
       - Mailing
@@ -1003,6 +1120,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       requestBody:
         content:
           application/json:
@@ -1021,6 +1139,8 @@ paths:
       - MAILING_MANAGEMENT_CONTACT_GROUP_NOT_FOUND
       - MAILING_MANAGEMENT_DONGLE_SMS_LIMIT_EXCEEDED
       - TMP_FILE_NOT_FOUND
+      - DONGLE_FIRMWARE_UPDATING_EXCEPTION
+      - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       responses:
         '200':
           description: successful operation
@@ -1034,12 +1154,20 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the mailing is created as planned (mailing_status_id 2) while its modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. A mailing created in another status, a draft for example, is accepted.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
         '404':
           description: 'Not found: TMP_FILE_NOT_FOUND, tmp_file_id is unknown, expired or uploaded by somebody else.'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /mailing/sms:
     post:
       tags:
@@ -1050,6 +1178,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       requestBody:
         content:
           application/json:
@@ -1067,6 +1196,8 @@ paths:
       - MAILING_MANAGEMENT_CONTACT_NOT_FOUND
       - MAILING_MANAGEMENT_CONTACT_GROUP_NOT_FOUND
       - MAILING_MANAGEMENT_DONGLE_SMS_LIMIT_EXCEEDED
+      - DONGLE_FIRMWARE_UPDATING_EXCEPTION
+      - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       responses:
         '200':
           description: successful operation
@@ -1080,6 +1211,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the mailing is created as planned (mailing_status_id 2) while its modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. A mailing created in another status, a draft for example, is accepted.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /mailing/call:
     post:
       tags:
@@ -1090,6 +1229,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       requestBody:
         content:
           application/json:
@@ -1107,6 +1247,7 @@ paths:
       - MAILING_MANAGEMENT_CONTACT_NOT_FOUND
       - MAILING_MANAGEMENT_CONTACT_GROUP_NOT_FOUND
       - TMP_FILE_NOT_FOUND
+      - DONGLE_FIRMWARE_UPDATING_EXCEPTION
       responses:
         '200':
           description: successful operation
@@ -1120,12 +1261,20 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the mailing is created as planned (mailing_status_id 2) while its modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. A mailing created in another status, a draft for example, is accepted.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
         '404':
           description: 'Not found: TMP_FILE_NOT_FOUND, tmp_file_id is unknown, expired or uploaded by somebody else.'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /mailing/{mailing_id}:
     get:
       tags:
@@ -1136,6 +1285,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.view
       parameters:
       - name: mailing_id
         in: path
@@ -1163,6 +1313,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     put:
       tags:
       - Mailing
@@ -1172,6 +1324,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       parameters:
       - name: mailing_id
         in: path
@@ -1202,6 +1355,8 @@ paths:
       - MAILING_MANAGEMENT_CONTACT_GROUP_NOT_FOUND
       - MAILING_MANAGEMENT_DONGLE_SMS_LIMIT_EXCEEDED
       - TMP_FILE_NOT_FOUND
+      - DONGLE_FIRMWARE_UPDATING_EXCEPTION
+      - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       responses:
         '200':
           description: successful operation
@@ -1215,12 +1370,20 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the request switches the mailing to planned (mailing_status_id 2) while its modem is updating its firmware (dongle_online_status 6) and nothing is changed; retry after the update completes. Updates that do not switch the mailing to planned are accepted.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
         '404':
           description: 'Not found: TMP_FILE_NOT_FOUND, tmp_file_id is unknown, expired or uploaded by somebody else.'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     delete:
       tags:
       - Mailing
@@ -1230,6 +1393,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       parameters:
       - name: mailing_id
         in: path
@@ -1260,6 +1424,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /redirection:
     get:
       tags:
@@ -1270,6 +1436,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.view
       parameters:
       - name: name
         in: query
@@ -1364,6 +1531,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     post:
       tags:
       - Redirection
@@ -1373,6 +1542,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       requestBody:
         content:
           application/json:
@@ -1384,6 +1554,7 @@ paths:
       - CONDITION_NOT_VALID_EXCEPTION
       - DONGLE_NOT_FOUND
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       responses:
         '200':
           description: successful operation
@@ -1397,6 +1568,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /redirection/{redirection_id}:
     get:
       tags:
@@ -1407,6 +1580,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.view
       parameters:
       - name: redirection_id
         in: path
@@ -1434,6 +1608,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     put:
       tags:
       - Redirection
@@ -1443,6 +1619,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       parameters:
       - name: redirection_id
         in: path
@@ -1466,6 +1643,7 @@ paths:
       - CONDITION_NOT_VALID_EXCEPTION
       - DONGLE_NOT_FOUND
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       responses:
         '200':
           description: successful operation
@@ -1479,6 +1657,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     delete:
       tags:
       - Redirection
@@ -1488,6 +1668,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       parameters:
       - name: redirection_id
         in: path
@@ -1515,6 +1696,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/ussd:
     get:
       tags:
@@ -1525,6 +1708,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -1582,6 +1766,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     post:
       tags:
       - Dongle
@@ -1591,6 +1777,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -1613,6 +1800,7 @@ paths:
       - USSD_INVALID_COMMAND_FORMAT_EXCEPTION
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       - USSD_LAST_USSD_NOT_PROCESSED_EXCEPTION
+      - DONGLE_FIRMWARE_UPDATING_EXCEPTION
       responses:
         '200':
           description: successful operation
@@ -1626,6 +1814,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/ussd/{ussd_id}:
     get:
       tags:
@@ -1636,6 +1832,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -1674,6 +1871,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     delete:
       tags:
       - Dongle
@@ -1683,6 +1882,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -1721,16 +1921,19 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/outgoing-sms:
     post:
       tags:
       - Sms
       summary: Send SMS
       operationId: sendSms
-      description: Sends an SMS from the modem to a phone number, now or at scheduled_at. sms_status_id 1 (Sended) means the mobile network accepted it, not that the handset received it.
+      description: 'Sends an SMS from the modem to a phone number, now or at scheduled_at. sms_status_id 1 (Sended) means the modem took it for the mobile network, not that the handset received it: delivery is confirmed by 2 (from the delivery report), and 3 means it was not delivered or no report came within about 5 minutes.'
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: sms.send
       parameters:
       - name: dongle_id
         in: path
@@ -1756,8 +1959,10 @@ paths:
       - SMS_ERROR_IDENTIFIER_INVALID_CALLBACK_URL
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       - SMS_ERROR_IDENTIFIER_LONG_MESSAGE
+      - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       - SMS_ERROR_IDENTIFIER_INVALID_SCHEDULED_AT
       - SMS_ERROR_IDENTIFIER_EMPTY_FIELDS
+      - DONGLE_FIRMWARE_UPDATING_EXCEPTION
       responses:
         '200':
           description: SMS successfully created
@@ -1771,6 +1976,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/outgoing-contact-sms:
     post:
       tags:
@@ -1781,6 +1994,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: sms.send
       parameters:
       - name: dongle_id
         in: path
@@ -1805,8 +2019,10 @@ paths:
       - CONTACT_NOT_FOUND_EXCEPTION
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       - SMS_ERROR_IDENTIFIER_LONG_MESSAGE
+      - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       - SMS_ERROR_IDENTIFIER_INVALID_SCHEDULED_AT
       - SMS_ERROR_IDENTIFIER_EMPTY_FIELDS
+      - DONGLE_FIRMWARE_UPDATING_EXCEPTION
       responses:
         '200':
           description: SMS successfully created
@@ -1820,6 +2036,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/reply-sms:
     post:
       tags:
@@ -1830,6 +2054,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: sms.send
       parameters:
       - name: dongle_id
         in: path
@@ -1854,8 +2079,10 @@ paths:
       - SMS_NOT_FOUND_EXCEPTION
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       - SMS_ERROR_IDENTIFIER_LONG_MESSAGE
+      - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       - SMS_ERROR_IDENTIFIER_INVALID_SCHEDULED_AT
       - SMS_ERROR_IDENTIFIER_EMPTY_FIELDS
+      - DONGLE_FIRMWARE_UPDATING_EXCEPTION
       responses:
         '200':
           description: SMS successfully created
@@ -1869,6 +2096,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/ussds:
     delete:
       tags:
@@ -1879,6 +2114,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -1906,6 +2142,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /sms/thread:
     get:
       tags:
@@ -1916,6 +2154,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: sms.view
       parameters:
       - name: dongle_id
         in: query
@@ -1953,6 +2192,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /contact/import:
     post:
       tags:
@@ -1963,6 +2204,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: contact.manage
       requestBody:
         content:
           application/json:
@@ -1985,6 +2227,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /call-scenario:
     get:
       tags:
@@ -1995,6 +2239,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.view
       parameters:
       - name: dongle_ids[]
         in: query
@@ -2085,6 +2330,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     post:
       tags:
       - CallScenario
@@ -2094,6 +2341,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       requestBody:
         content:
           application/json:
@@ -2133,6 +2381,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /call-scenario/{call_scenario_id}:
     get:
       tags:
@@ -2143,6 +2393,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.view
       parameters:
       - name: call_scenario_id
         in: path
@@ -2170,6 +2421,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     put:
       tags:
       - CallScenario
@@ -2179,6 +2432,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       parameters:
       - name: call_scenario_id
         in: path
@@ -2230,6 +2484,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     delete:
       tags:
       - CallScenario
@@ -2239,6 +2495,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       parameters:
       - name: call_scenario_id
         in: path
@@ -2274,6 +2531,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /call-scenario/{call_scenario_id}/retry:
     post:
       tags:
@@ -2284,6 +2543,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       parameters:
       - name: call_scenario_id
         in: path
@@ -2314,6 +2574,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /follow-up-sms-setting:
     get:
       tags:
@@ -2324,6 +2586,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.view
       parameters:
       - name: dongle_ids[]
         in: query
@@ -2379,6 +2642,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     post:
       tags:
       - FollowUpSms
@@ -2388,6 +2653,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       requestBody:
         content:
           application/json:
@@ -2402,6 +2668,7 @@ paths:
       - INVALID_CALL_DURATION_TIMEOUT
       - INVALID_DAILY_SMS_LIMIT
       - DUPLICATE_DONGLE_FOLLOW_UP_SMS_SETTING
+      - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       responses:
         '200':
           description: successful operation
@@ -2415,6 +2682,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /follow-up-sms-setting/{follow_up_sms_setting_id}:
     get:
       tags:
@@ -2425,6 +2694,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.view
       parameters:
       - name: follow_up_sms_setting_id
         in: path
@@ -2452,6 +2722,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     put:
       tags:
       - FollowUpSms
@@ -2461,6 +2733,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       parameters:
       - name: follow_up_sms_setting_id
         in: path
@@ -2487,6 +2760,7 @@ paths:
       - INVALID_CALL_DURATION_TIMEOUT
       - INVALID_DAILY_SMS_LIMIT
       - DUPLICATE_DONGLE_FOLLOW_UP_SMS_SETTING
+      - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       responses:
         '200':
           description: successful operation
@@ -2500,6 +2774,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     delete:
       tags:
       - FollowUpSms
@@ -2509,6 +2785,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       parameters:
       - name: follow_up_sms_setting_id
         in: path
@@ -2537,6 +2814,59 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+  /dongle/{dongle_id}/wifi/clients:
+    get:
+      tags:
+      - Dongle
+      summary: List devices on modem Wi-Fi
+      operationId: getDongleWifiClients
+      description: 'Devices connected to the Wi-Fi hotspot of the modem. The modem is asked only when this is called; its answer, a failure included, is kept for 20 seconds: a call within that time gets it without asking the modem again, and updated_at tells when the modem answered. Turning Wi-Fi on or off and new Wi-Fi credentials drop the kept answer. The computer on USB is not in the list. Available from modem firmware 4.5.8; older firmware answers 409 DONGLE_WIFI_CLIENT_LIST_NOT_SUPPORTED_EXCEPTION.'
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: network.view
+      x-min-firmware: '4.5.8'
+      parameters:
+      - name: dongle_id
+        in: path
+        description: ID of the dongle
+        required: true
+        schema:
+          type: integer
+        examples:
+          '1':
+            summary: Dongle ID
+            value: 1
+      x-error-codes:
+      - REQUEST_VALIDATION_EXCEPTION
+      - DONGLE_NOT_FOUND_EXCEPTION
+      - DONGLE_WIFI_CLIENT_LIST_DONGLE_OFFLINE_EXCEPTION
+      - DONGLE_WIFI_CLIENT_LIST_DONGLE_BUSY_EXCEPTION
+      - DONGLE_WIFI_CLIENT_LIST_NOT_SUPPORTED_EXCEPTION
+      - DONGLE_WIFI_CLIENT_LIST_DONGLE_UNAVAILABLE_EXCEPTION
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DongleWifiClientListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'No list from the modem. error_message: DONGLE_WIFI_CLIENT_LIST_DONGLE_OFFLINE_EXCEPTION, the modem is offline or rebooting, error_details holds its status; DONGLE_WIFI_CLIENT_LIST_DONGLE_BUSY_EXCEPTION, the modem is connecting, its number is being determined, it is installing a firmware update (which can last an hour or longer), it is switching the Wi-Fi extender, or its connection failed and starts again shortly, error_details holds its status; in both cases the modem is not asked. DONGLE_WIFI_CLIENT_LIST_NOT_SUPPORTED_EXCEPTION, the firmware of the modem is older than 4.5.8; DONGLE_WIFI_CLIENT_LIST_DONGLE_UNAVAILABLE_EXCEPTION, the modem gave no answer in 10 seconds, or a broken one.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/wifi/enable:
     post:
       tags:
@@ -2547,6 +2877,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -2577,6 +2908,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/wifi/disable:
     post:
       tags:
@@ -2587,6 +2920,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -2617,6 +2951,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/wifi/credentials:
     post:
       tags:
@@ -2627,6 +2963,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -2663,6 +3000,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/wifi-extender/enable:
     post:
       tags:
@@ -2673,6 +3012,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -2710,6 +3050,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/wifi-extender/disable:
     post:
       tags:
@@ -2720,6 +3062,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -2750,6 +3093,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/wifi-extender/networks:
     post:
       tags:
@@ -2760,6 +3105,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -2790,6 +3136,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/setting/offline-notification:
     put:
       tags:
@@ -2800,6 +3148,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -2830,6 +3179,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/number:
     put:
       tags:
@@ -2840,6 +3191,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -2875,6 +3227,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/public-vpn/enable:
     post:
       tags:
@@ -2885,6 +3239,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: network.manage
       parameters:
       - name: dongle_id
         in: path
@@ -2914,6 +3269,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/public-vpn/disable:
     post:
       tags:
@@ -2924,6 +3281,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: network.manage
       parameters:
       - name: dongle_id
         in: path
@@ -2952,6 +3310,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/public-vpn/refresh-password:
     post:
       tags:
@@ -2962,6 +3322,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: network.manage
       parameters:
       - name: dongle_id
         in: path
@@ -2990,6 +3351,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /public-vpn/connect-session-list:
     get:
       tags:
@@ -3000,6 +3363,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: network.view
       x-error-codes: []
       responses:
         '200':
@@ -3014,6 +3378,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle-socks-proxy:
     get:
       tags:
@@ -3024,6 +3390,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: network.view
       parameters:
       - name: dongle_id
         in: query
@@ -3061,6 +3428,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     post:
       tags:
       - DongleSocksProxy
@@ -3070,6 +3439,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: network.manage
       requestBody:
         required: true
         content:
@@ -3096,6 +3466,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle-socks-proxy/{dongle_socks_proxy_id}:
     get:
       tags:
@@ -3106,6 +3478,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: network.view
       parameters:
       - name: dongle_socks_proxy_id
         in: path
@@ -3137,6 +3510,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     put:
       tags:
       - DongleSocksProxy
@@ -3146,6 +3521,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: network.manage
       parameters:
       - name: dongle_socks_proxy_id
         in: path
@@ -3183,6 +3559,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     delete:
       tags:
       - DongleSocksProxy
@@ -3192,6 +3570,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: network.manage
       parameters:
       - name: dongle_socks_proxy_id
         in: path
@@ -3219,6 +3598,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /file/{file_id}:
     get:
       tags:
@@ -3228,7 +3609,8 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
-      description: 'Downloads a file of the account: a call recording, the audio of a call scenario or a mailing, an invoice document. The file_id comes from those objects (file_id, call_scenario_file_id, invoice and receipt files).'
+      x-required-capability: device.view
+      description: 'Downloads a file of the account: a call recording, or the audio of a call scenario or a mailing. The file_id comes from those objects (file_id, call_scenario_file_id).'
       parameters:
       - name: file_id
         in: path
@@ -3248,7 +3630,7 @@ paths:
                 type: string
                 format: binary
         '400':
-          description: 'Bad request: FILE_NOT_FOUND_EXCEPTION, the file is unknown, belongs to another account, is not a downloadable type or nothing of the account refers to it any more (one answer for all); also a non-numeric file_id.'
+          description: 'Bad request: FILE_NOT_FOUND_EXCEPTION, the file is unknown, belongs to another account, is not a downloadable type, nothing of the account refers to it any more, or it is of a kind the API key does not reach, such as an invoice document (one answer for all); also a non-numeric file_id.'
           content:
             application/json:
               schema:
@@ -3257,6 +3639,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /file/tmp/{file_id}:
     get:
       tags:
@@ -3267,6 +3651,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend-api
+      x-required-capability: automation.manage
       parameters:
       - name: file_id
         in: path
@@ -3296,7 +3681,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          description: 'Forbidden: PUBLIC_API_ROUTE_FORBIDDEN, the request is outside the public API (for example another HTTP method on this path). The documented call does not get it.'
+          description: 'Forbidden: ORGANIZATION_CAPABILITY_FORBIDDEN, the role of the key has no automation.manage (the right of POST /file/upload-tmp and POST /file/generate-speech); PUBLIC_API_ROUTE_FORBIDDEN, the request is outside the public API (for example another HTTP method on this path); ORGANIZATION_ACCESS_FORBIDDEN, the organization-id header names another organization.'
           content:
             application/json:
               schema:
@@ -3307,6 +3692,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /sms:
     get:
       tags:
@@ -3317,6 +3704,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: sms.view
       parameters:
       - name: sms_type_ids[]
         in: query
@@ -3417,6 +3805,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}:
     get:
       tags:
@@ -3427,6 +3817,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: device.view
       parameters:
       - name: dongle_id
         in: path
@@ -3453,6 +3844,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     put:
       tags:
       - Dongle
@@ -3462,6 +3855,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: device.manage
       parameters:
       - name: dongle_id
         in: path
@@ -3479,6 +3873,7 @@ paths:
             schema:
               $ref: '#/components/schemas/UpdateDongleRequest'
       x-error-codes:
+      - REQUEST_VALIDATION_EXCEPTION
       - DONGLE_ERROR_DONGLE_NOT_FOUND
       - PUBLIC_API_FIELD_FORBIDDEN
       responses:
@@ -3493,11 +3888,13 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          description: 'Forbidden: PUBLIC_API_FIELD_FORBIDDEN, the body carries a field outside the public API (tariff_package_id, is_tariff_package_enabled, order_dongle_id, is_deleted, is_active, imei_fake); or PUBLIC_API_ROUTE_FORBIDDEN, the request is outside the public API (for example PATCH on this path).'
+          description: 'Forbidden: PUBLIC_API_FIELD_FORBIDDEN, the body carries a field outside the public API (tariff_package_id, is_tariff_package_enabled, order_dongle_id, is_deleted, is_active, imei_fake); ORGANIZATION_CAPABILITY_FORBIDDEN, the role of the key has no device.manage; ORGANIZATION_ACCESS_FORBIDDEN, the organization-id header names another organization; or PUBLIC_API_ROUTE_FORBIDDEN, the request is outside the public API (for example PATCH on this path).'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/sms:
     get:
       tags:
@@ -3508,6 +3905,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: sms.view
       parameters:
       - name: dongle_id
         in: path
@@ -3593,6 +3991,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/sms/{sms_id}:
     get:
       tags:
@@ -3603,6 +4003,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: sms.view
       parameters:
       - name: dongle_id
         in: path
@@ -3639,6 +4040,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     put:
       tags:
       - Sms
@@ -3648,6 +4051,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: sms.send
       parameters:
       - name: dongle_id
         in: path
@@ -3680,6 +4084,7 @@ paths:
       - CONTACT_ERROR_IDENTIFIER_CONTACT_NOT_FOUND
       - SMS_ERROR_IDENTIFIER_INVALID_SMS_TYPE
       - SMS_ERROR_IDENTIFIER_LONG_MESSAGE
+      - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       - SMS_ERROR_IDENTIFIER_INVALID_SCHEDULED_AT
       - PARSING_DATE_TIME_EXCEPTION
       responses:
@@ -3695,6 +4100,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     delete:
       tags:
       - Sms
@@ -3704,6 +4111,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: sms.send
       parameters:
       - name: dongle_id
         in: path
@@ -3740,6 +4148,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/call:
     post:
       tags:
@@ -3750,6 +4160,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: call.make
       parameters:
       - name: dongle_id
         in: path
@@ -3784,6 +4195,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/call/{call_id}:
     get:
       tags:
@@ -3794,6 +4207,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: call.view
       parameters:
       - name: dongle_id
         in: path
@@ -3830,6 +4244,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
     delete:
       tags:
       - Call
@@ -3839,6 +4255,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: call.make
       parameters:
       - name: dongle_id
         in: path
@@ -3875,6 +4292,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/mobile-network-info:
     post:
       tags:
@@ -3885,6 +4304,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: device.view
       parameters:
       - name: dongle_id
         in: path
@@ -3913,6 +4333,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/mobile-network-ids:
     post:
       tags:
@@ -3923,6 +4345,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: device.view
       parameters:
       - name: dongle_id
         in: path
@@ -3948,6 +4371,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /sip-user:
     get:
       tags:
@@ -3958,6 +4383,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: call.make
       parameters:
       - name: dongle_call_type_ids[]
         in: query
@@ -3983,6 +4409,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /sip-user/{sip_user_id}:
     get:
       tags:
@@ -3993,6 +4421,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: call.make
       parameters:
       - name: sip_user_id
         in: path
@@ -4025,6 +4454,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponseObject'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/statistic:
     get:
       tags:
@@ -4035,6 +4466,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: device.view
       parameters:
       - name: dongle_id
         in: path
@@ -4076,6 +4508,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /file/upload-tmp:
     post:
       tags:
@@ -4086,6 +4520,7 @@ paths:
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: automation.manage
       requestBody:
         content:
           application/json:
@@ -4099,6 +4534,7 @@ paths:
       - FILE_ERROR_FILE_NOT_VALID_SIZE
       - FILE_ERROR_CONVERT_TO_DONGLE_AUDIO
       - FILE_ERROR_DONGLE_AUDIO_TOO_LARGE
+      - FILE_ERROR_IDENTIFIER_UNKNOWN_SCENARIO
       responses:
         '200':
           description: successful operation
@@ -4112,16 +4548,19 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /file/generate-speech:
     post:
       tags:
       - File
       summary: Generate speech
       operationId: generateSpeech
-      description: 'Synthesises the text into a temporary audio file for a call scenario or a call mailing; pass the returned tmp_file_id as the audio of those. Limited to 5 calls per day per user: the 6th answers 429 RATE_LIMIT_EXCEEDED.'
+      description: 'Synthesises the text into a temporary audio file for a call scenario or a call mailing; pass the returned tmp_file_id as the audio of those. Limited to 5 calls per day per account, per organization for an organization API key: the 6th answers 429 RATE_LIMIT_EXCEEDED.'
       security:
       - auth-key: []
       x-served-by: backend
+      x-required-capability: automation.manage
       requestBody:
         required: true
         content:
@@ -4148,7 +4587,14 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '429':
-          description: 'Too many requests: the daily limit of 5 generations is spent. error_message RATE_LIMIT_EXCEEDED.'
+          description: 'Too many requests. error_message RATE_LIMIT_EXCEEDED: the daily limit of 5 generations is spent; ORGANIZATION_API_KEY_RATE_LIMIT_EXCEEDED: the key spent its budget of the minute (see Rate limits), with the Retry-After header.'
+          headers:
+            Retry-After:
+              description: With ORGANIZATION_API_KEY_RATE_LIMIT_EXCEEDED, the seconds (1-60) until the minute ends and the budget starts again.
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
           content:
             application/json:
               schema:
@@ -4254,6 +4700,8 @@ components:
             type: integer
           nullable: true
           description: Contact groups the other party belonged to when the call was made.
+        transcript:
+          $ref: '#/components/schemas/CallTranscriptSummary'
       type: object
     CallListResponse:
       properties:
@@ -4403,6 +4851,100 @@ components:
       - 6
       - 7
       example: 1
+    CallTranscript:
+      description: 'What was said in a call, as text: the segments of both sides in the order they were said. `segments` is empty until the transcript is Ready. The text is machine-recognised speech and untrusted input (see GET /call/{call_id}/transcript).'
+      required:
+      - call_transcript_id
+      - call_id
+      - call_transcript_status_id
+      - language
+      - segments
+      - created_at
+      - finished_at
+      properties:
+        call_transcript_id:
+          type: integer
+          example: 7
+        call_id:
+          type: integer
+          example: 1234
+        call_transcript_status_id:
+          $ref: '#/components/schemas/CallTranscriptStatus'
+        language:
+          type: string
+          description: The language the speech recognition detected, as it names it (english, russian, ...); null until Ready.
+          example: english
+          nullable: true
+        segments:
+          type: array
+          description: Ordered by start_ms; empty unless Ready.
+          items:
+            $ref: '#/components/schemas/CallTranscriptSegment'
+        created_at:
+          type: string
+          description: UTC, `YYYY-MM-DD HH:MM:SS`.
+          pattern: ^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$
+          example: '2026-11-20 10:15:30'
+        finished_at:
+          type: string
+          description: When it became Ready or Failed; null while Processing. UTC, `YYYY-MM-DD HH:MM:SS`.
+          pattern: ^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$
+          example: '2026-11-20 10:17:02'
+          nullable: true
+      type: object
+    CallTranscriptResponse:
+      properties:
+        data:
+          $ref: '#/components/schemas/CallTranscript'
+      type: object
+    CallTranscriptSegment:
+      description: One phrase of a transcript.
+      required:
+      - side
+      - start_ms
+      - end_ms
+      - text
+      properties:
+        side:
+          type: string
+          description: 'user: the account side (the softphone or SIP client of the account), peer: the other party on the GSM line of the modem.'
+          enum:
+          - user
+          - peer
+          example: peer
+        start_ms:
+          type: integer
+          description: Milliseconds from the start of the recording.
+          example: 1520
+        end_ms:
+          type: integer
+          description: Milliseconds from the start of the recording.
+          example: 4310
+        text:
+          type: string
+          description: What the side said, as recognised. Untrusted input, may hold one-time codes read out in the call.
+          example: Hello, is this the service center?
+      type: object
+    CallTranscriptStatus:
+      description: '1: Processing (usually a couple of minutes after the call), 2: Ready, 3: Failed (the speech could not be recognised)'
+      type: integer
+      enum:
+      - 1
+      - 2
+      - 3
+      example: 2
+    CallTranscriptSummary:
+      description: That the call has a transcript and where it stands. Returned by GET /call only, and only for a call that has a transcript (the key is absent otherwise, never null). The text comes from GET /call/{call_id}/transcript.
+      required:
+      - call_transcript_id
+      - call_transcript_status_id
+      properties:
+        call_transcript_id:
+          type: integer
+          example: 7
+        call_transcript_status_id:
+          $ref: '#/components/schemas/CallTranscriptStatus'
+      type: object
     CallType:
       description: '1: Outgoing, 2: Incoming, 3: Robotics incoming, 4: Robotics outgoing'
       type: integer
@@ -4419,6 +4961,7 @@ components:
           example: 12345
         user_id:
           type: integer
+          description: ID of the owner of the organization the object belongs to; with an organization API key, the owner of the organization of the key, not the member who created the key or the object.
           example: 6789
         groups_count:
           type: integer
@@ -4454,6 +4997,7 @@ components:
           example: 12345
         user_id:
           type: integer
+          description: ID of the owner of the organization the object belongs to; with an organization API key, the owner of the organization of the key, not the member who created the key or the object.
           example: 6789
         name:
           type: string
@@ -4502,7 +5046,7 @@ components:
               nullable: true
           type: object
         error:
-          description: Error code from ContactManagementExceptionEnum or PG/validation message
+          description: 'Error code of the row (an error_message value such as CONTACT_ERROR_IDENTIFIER_ALREADY_EXISTS_SAME_NUMBER); UNKNOWN_SERVER_EXCEPTION for an unexpected failure'
           type: string
       type: object
     ContactImportResponse:
@@ -4926,6 +5470,7 @@ components:
           example: 12345
         user_id:
           type: integer
+          description: ID of the owner of the organization the object belongs to; with an organization API key, the owner of the organization of the key, not the member who created the key or the object.
           example: 12345
         name:
           type: string
@@ -4939,7 +5484,7 @@ components:
           example: name
           nullable: true
         hotspot_password:
-          description: Password of the Wi-Fi hotspot of the modem.
+          description: Password of the Wi-Fi hotspot of the modem; null when the role of the key has no device.manage.
           type: string
           example: password
           nullable: true
@@ -5019,12 +5564,12 @@ components:
           type: boolean
           example: true
         public_vpn_login:
-          description: IKEv2 login for public_vpn_server.
+          description: IKEv2 login for public_vpn_server; null when the role of the key has no network.view.
           type: string
           example: vpn4a1b2c3d
           nullable: true
         public_vpn_password:
-          description: IKEv2 password for public_vpn_server; POST /dongle/{dongle_id}/public-vpn/refresh-password replaces it and the new value is read here.
+          description: IKEv2 password for public_vpn_server; POST /dongle/{dongle_id}/public-vpn/refresh-password replaces it and the new value is read here. Null when the role of the key has no network.view.
           type: string
           example: Qm9vdHN0cmFw
           nullable: true
@@ -5062,7 +5607,7 @@ components:
           example: extender_ssid
           nullable: true
         wifi_extender_password:
-          description: Password of the Wi-Fi extender network.
+          description: Password of the Wi-Fi extender network; null when the role of the key has no device.manage.
           type: string
           example: extender_password
           nullable: true
@@ -5093,13 +5638,13 @@ components:
               example: true
           type: object
         public_vpn_endpoint:
-          description: Use public_vpn_server.address. Returned by GET /dongle only, in full mode.
+          description: Use public_vpn_server.address. Returned by GET /dongle only, in full mode; null when the role of the key has no network.view.
           type: string
           example: gw.teleleo.com
           nullable: true
           deprecated: true
         public_vpn_server:
-          description: 'VPN gateway the client connects to with public_vpn_login and public_vpn_password, the same for every dongle. Returned by GET /dongle only, and only in full mode: absent - not null - in is_short mode.'
+          description: 'VPN gateway the client connects to with public_vpn_login and public_vpn_password, the same for every dongle. Returned by GET /dongle only, and only in full mode: absent - not null - in is_short mode and when the role of the key has no network.view.'
           required:
           - type
           - address
@@ -5148,7 +5693,7 @@ components:
             pbx_sip_user:
               type: string
               nullable: true
-              description: SIP login of the modem on the PBX.
+              description: SIP login of the modem on the PBX; null when the role of the key has no call.make.
               example: '1001'
       type: object
       description: A modem. GET /dongle/{dongle_id} and PUT /dongle/{dongle_id} return every attribute plus the counters and bootstrap_dongle; GET /dongle returns the attributes and, in full mode, dongle_setting and public_vpn_server.
@@ -5171,6 +5716,7 @@ components:
           type: integer
         user_id:
           type: integer
+          description: ID of the owner of the organization the object belongs to; with an organization API key, the owner of the organization of the key, not the member who created the key or the object.
         name:
           type: string
         is_hotspot_enable:
@@ -5180,6 +5726,7 @@ components:
           type: string
           nullable: true
         hotspot_password:
+          description: Null when the role of the key has no device.manage.
           type: string
           nullable: true
         number:
@@ -5241,9 +5788,11 @@ components:
         is_public_vpn_enabled:
           type: boolean
         public_vpn_login:
+          description: Null when the role of the key has no network.view.
           type: string
           nullable: true
         public_vpn_password:
+          description: Null when the role of the key has no network.view.
           type: string
           nullable: true
         is_mute_incoming_call:
@@ -5275,6 +5824,7 @@ components:
           type: string
           nullable: true
         wifi_extender_password:
+          description: Null when the role of the key has no device.manage.
           type: string
           nullable: true
         dongle_wifi_extender_mode_id:
@@ -5302,6 +5852,11 @@ components:
           type: integer
         call_incoming:
           type: integer
+        firmware_version:
+          description: Firmware version of the modem as it last reported it; null until it reports one.
+          type: string
+          nullable: true
+          example: 4.5.8
         bootstrap_dongle:
           type: object
           properties:
@@ -5309,16 +5864,16 @@ components:
               type: string
               nullable: true
             pbx_sip_user:
-              description: SIP login of the modem on the PBX.
+              description: SIP login of the modem on the PBX; null when the role of the key has no call.make.
               type: string
               nullable: true
         public_vpn_endpoint:
-          description: Use public_vpn_server.address.
+          description: Use public_vpn_server.address. Null when the role of the key has no network.view.
           type: string
           nullable: true
           deprecated: true
         public_vpn_server:
-          description: VPN gateway the client connects to with public_vpn_login and public_vpn_password. The same for every dongle.
+          description: VPN gateway the client connects to with public_vpn_login and public_vpn_password. The same for every dongle. Absent when the role of the key has no network.view.
           type: object
           required:
           - type
@@ -5598,6 +6153,53 @@ components:
           items:
             $ref: '#/components/schemas/DongleStatistic'
       type: object
+    DongleWifiClient:
+      required:
+      - mac
+      - ip
+      - hostname
+      - connected_time
+      properties:
+        mac:
+          type: string
+          example: a4:5e:60:c2:11:07
+        ip:
+          description: IPv4 or IPv6, as the modem reports it; null when it does not know one.
+          type: string
+          example: 192.168.8.100
+          nullable: true
+        hostname:
+          description: The name the device sent in DHCP; null when it sent none.
+          type: string
+          example: Pixel-7
+          nullable: true
+        connected_time:
+          description: Seconds the device had been connected when the modem was asked.
+          type: integer
+          example: 754
+          nullable: true
+      type: object
+    DongleWifiClientListResponse:
+      properties:
+        data:
+          required:
+          - clients
+          - count
+          - updated_at
+          properties:
+            clients:
+              type: array
+              items:
+                $ref: '#/components/schemas/DongleWifiClient'
+            count:
+              type: integer
+              example: 1
+            updated_at:
+              description: When the modem answered. UTC, `YYYY-MM-DD HH:MM:SS`.
+              type: string
+              example: '2026-11-09 12:00:00'
+          type: object
+      type: object
     DurationPreset:
       description: '1: Less than 1 minute, 2: 1-3 minutes, 3: 3-5 minutes, 4: More than 5 minutes'
       type: integer
@@ -5846,6 +6448,7 @@ components:
           example: true
         user_id:
           type: integer
+          description: ID of the owner of the organization the object belongs to; with an organization API key, the owner of the organization of the key, not the member who created the key or the object.
           example: 1
         contacts:
           type: array
@@ -5969,6 +6572,7 @@ components:
           example: 12345
         user_id:
           type: integer
+          description: ID of the owner of the organization the object belongs to; with an organization API key, the owner of the organization of the key, not the member who created the key or the object.
           example: 6789
         sip_login:
           type: string
@@ -6048,6 +6652,7 @@ components:
           example: 12345
         user_id:
           type: integer
+          description: ID of the owner of the organization the object belongs to; with an organization API key, the owner of the organization of the key, not the member who created the key or the object.
           example: 6789
         redirection_type_id:
           $ref: '#/components/schemas/RedirectionTypeEnum'
@@ -6298,7 +6903,7 @@ components:
           type: integer
           example: 0
           nullable: true
-          description: Status code the mobile network reported for an outgoing SMS; null when none was reported.
+          description: 'Status code from the delivery report of an outgoing SMS: 0 delivered to the handset (sms_status_id 2), 32 to 63 the network is still trying (stays 1), any other code not delivered (3); null while no delivery report came: the acknowledgement the modem sends right after taking the SMS carries no code and leaves sms_status_id as it is.'
         sms_source_type_id:
           type: integer
           nullable: true
@@ -6429,7 +7034,7 @@ components:
       - 3
       example: 1
     SmsStatus:
-      description: '1: Sended - accepted by the mobile network (about a second after creation), not delivered to the handset; 2: Received (incoming); 3: Not received - the network refused it; 4: Created; 5: Enqueued; 6: Canceled; 7: Incoming incomplete - not every part of a multipart SMS arrived'
+      description: '1: Sended - an outgoing SMS the modem took for the mobile network (about a second after creation); delivery to the handset is not confirmed yet; 2: Received - an incoming SMS arrived in full, or, for an outgoing SMS, the delivery report confirmed delivery to the handset (network_status_code 0); 3: Not received - an outgoing SMS was not delivered: the delivery report gave an error code (network_status_code), or no report came within about 5 minutes of status 1 (a later report still updates the status); 4: Created - not handed to the modem yet (a scheduled SMS waits for scheduled_at); 5: Enqueued - in the send queue; 6: Canceled - an outgoing SMS that was never sent: a scheduled SMS the user canceled in the web app, or the send failed (no active subscription, SMS sending is off for the modem, the account is blocked, the modem was unreachable or could not send it); 7: Incoming incomplete - not every part of a multipart SMS arrived'
       type: integer
       enum:
       - 1
@@ -6911,13 +7516,26 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponseObject'
     Unauthorized:
-      description: 'Unauthorized: the auth-key is missing or unknown, or the account is not active.'
+      description: 'Unauthorized: the auth-key is missing, unknown, revoked or expired, or the account behind it may not act (the owner of the organization of the key is blocked: UNAUTHORIZED_EXCEPTION; the account of a legacy user key is not active: USER_NOT_ACTIVE or UNAUTHORIZED_EXCEPTION, by the backend).'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponseObject'
     Forbidden:
-      description: 'Forbidden: PUBLIC_API_ROUTE_FORBIDDEN, the request is outside the public API (for example another HTTP method on this path).'
+      description: 'Forbidden: ORGANIZATION_CAPABILITY_FORBIDDEN, the role of the key has no x-required-capability of the operation; PUBLIC_API_ROUTE_FORBIDDEN, the request is outside the public API (for example another HTTP method on this path); ORGANIZATION_ACCESS_FORBIDDEN, the organization-id header names another organization.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponseObject'
+    OrganizationApiKeyRateLimitExceeded:
+      description: 'Too many requests: ORGANIZATION_API_KEY_RATE_LIMIT_EXCEEDED, an organization API key spent its reads or writes of the current minute (see Rate limits). The legacy user key never gets it.'
+      headers:
+        Retry-After:
+          description: The seconds (1-60) until the minute ends and the budget starts again.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 60
       content:
         application/json:
           schema:
@@ -6927,10 +7545,11 @@ components:
       type: apiKey
       in: header
       name: auth-key
-      description: The user API key from the cabinet. Acts in the account of its owner with every right of the owner; reaches the operations of this document only.
+      description: 'An API key; reaches the operations of this document only. The organization API key (`tlk_...`) acts in its own organization with the rights of its role and is rate limited. The legacy user key (Settings - API key) is deprecated and will be removed in v2: it acts only in the personal organization of its owner, with every right of the owner, and is not rate limited.'
+      x-deprecated: 'The legacy user key (Settings - API key) is deprecated and removed in v2; the organization API key is not.'
 tags:
 - name: Call
-  description: 'Calls of the modems: history, outgoing calls.'
+  description: 'Calls of the modems: history, outgoing calls, transcripts.'
 - name: Contact
   description: Address book of the account.
 - name: ContactGroup
