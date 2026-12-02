@@ -7192,11 +7192,13 @@ components:
         prices:
           $ref: '#/components/schemas/PricingPrices'
         trial:
+          type: object
           description: The free trial the modem gets, counted from its first activation; the months of subscription that come with the product start after it. Null for the modem with a lifetime subscription, which never pays one.
           nullable: true
           allOf:
           - $ref: '#/components/schemas/PricingTrial'
         prepaid:
+          type: object
           description: 'The subscription that comes with the product: months (period_type month, period the months) or a lifetime subscription (period_type lifetime, period null); null for the modem alone.'
           nullable: true
           allOf:
