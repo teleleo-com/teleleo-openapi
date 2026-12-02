@@ -2,6 +2,51 @@
 
 All notable changes to the Teleleo public API specification. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [semver](https://semver.org/).
 
+## [1.5.0] - 2026-12-03
+
+### Added
+
+- `GET /pricing`: what a Teleleo site shows next to its prices, in one request and without a key (`security: []`, like `GET /plan`): `subscriptions` (`id` monthly or yearly, `name`, `period_type`, `period`, `prices`), `products` (`id`, `name`, `prices`, `trial`, `prepaid`, `url`, `is_available`) and the `features` of the site (`id`, `text`). `site` (`main`, `corp`, `ai`, `it`; `main` by default) picks the features, `lang` (`en`, `es`, `fr`, `zh-CN`; `en` by default) the language of `name` and `text`; a text without a translation is answered in English. `prices` is a map by currency of decimal strings with two digits after the point (`{"GBP": "10.00", "EUR": "12.00"}`), a currency without a price is left out. `trial` is the free trial of a new modem (`{"period_type": "day", "period": 30}` today), null for the modem with a lifetime subscription; `prepaid` is the subscription that comes with the product: `{"period_type": "month", "period": N}`, `{"period_type": "lifetime", "period": null}`, or null for the modem alone. The items, their ids, order, prices, `url` and `is_available` are those of `GET /plan`, cached the same way. Another `site` answers `400 PRICING_SITE_NOT_SUPPORTED`, another `lang` `400 PRICING_LANGUAGE_NOT_SUPPORTED`, nothing to serve `503 PRICING_UNAVAILABLE` with the `Retry-After` header. Schemas `Pricing`, `PricingResponse`, `PricingSubscription`, `PricingProduct`, `PricingPrices`, `PricingTrial`, `PricingPrepaid`, `PricingFeature`, tag `Pricing`.
+
+### Deprecated
+
+- `GET /plan`: use `GET /pricing`, which answers the same subscriptions and products with the same prices. `GET /plan` keeps working as it does and is removed in v2, not before 2027-03-10 (`x-sunset`).
+
+## [1.4.1] - 2026-12-02
+
+Released as a patch on the decision of Teleleo, on the day of 1.4.0, although by the Versioning rules of `info.description` part of it is not one: removing `currency` of the answer and a `price` that can be null would make a major release, and `trial` a minor one. A client that reads `currency` of the answer must stop reading it; one that reads `price` should move to `prices`.
+
+### Removed
+
+- `GET /plan`: `currency` of the answer (`data.currency`), deprecated in 1.4.0. It repeated the `currency` parameter of the request: the currency of `price` is the one asked for (GBP when none is sent), and each entry of `prices` names its own currency.
+
+### Added
+
+- `GET /plan`: `trial` - the free trial every new modem gets, `{"period_type": "day", "period": 30}` today. It is counted from the first activation of the modem; a subscription, and the months of subscription that come with a product, start after it. It is read from the setting the trial runs on, so a change of the trial shows here. Schema `PlanTrial`.
+
+### Changed
+
+- `GET /plan`: `plan` of a subscription and `handle` of a product are keys that never change: look the item up by them. `handle` is no longer the address of the product page in the store: it is picked by the SKU of the product, one of `teleleo-modem`, `teleleo-modem-1-month`, `teleleo-modem-6-months`, `teleleo-modem-12-months` and `teleleo-modem-lifetime` - the values answered until now. `url` keeps following the store page. A product of the store without one of these keys is no longer listed.
+- `GET /plan`: the subscriptions and products, their order and their `prices` are the same whatever `currency` is asked for: every item sold in GBP or in EUR is listed, keyed as above. The deprecated `currency` parameter picks only the currency of the deprecated `price`, which is now `null` when the item has no price in that currency (not sold in it, or the prices of that currency cannot be read now); in 1.4.0 such an item was not listed, and a currency asked for whose prices could not be read answered `503`. `503 PLAN_CATALOG_UNAVAILABLE` is now answered only when no currency has prices to serve.
+
+### Deprecated
+
+- `GET /plan`: `price` of subscriptions and products and the `currency` parameter stay deprecated as in 1.4.0: read the price in the currency you need from `prices`. They are removed in v2, not before 2027-03-10 (`x-sunset`).
+
+## [1.4.0] - 2026-12-02
+
+### Added
+
+- `GET /plan`: `prices` of every subscription and product - its price in every currency it has one in, one entry `{"currency": "GBP", "value": 10}` per currency, GBP first, then EUR, so one request gives every currency. `value` is a JSON number with at most two digits after the point (`10`, `9.99`), not a string. A currency the plan or the product is not sold in is left out, never null; the currency of the answer is always there, with the amount of `price`. Schema `PlanPrice`.
+
+### Changed
+
+- `GET /plan`: the answer reads the prices of every currency. When the prices of another currency than the one asked for cannot be read and none of the last 24 hours are left, that currency is left out of `prices` and the answer still comes; `503 PLAN_CATALOG_UNAVAILABLE` is answered, as before, only when the currency asked for has no prices to serve. `updated_at` is the oldest read among the currencies in `prices`; while every currency reads well, it is the same as before.
+
+### Deprecated
+
+- `GET /plan`: the `currency` query parameter, `currency` of the answer and `price` of subscriptions and products - read the price in the currency you need from `prices`. They keep working as they do, and are removed in v2, not before 2027-03-10 (`x-sunset`).
+
 ## [1.3.0] - 2026-12-02
 
 The subscription requirement is released in this minor version: the API was never meant to work for modems without a subscription, and it closes that gap rather than changing the contract of a paid modem.

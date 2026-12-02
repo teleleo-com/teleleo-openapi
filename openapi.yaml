@@ -2,11 +2,11 @@ openapi: 3.0.0
 info:
   title: Teleleo Public API
   description: |
-    Teleleo public API v1: the modem functions of the platform - SMS, calls, call scenarios, mailings, redirections, USSD, Wi-Fi, VPN, SOCKS proxy, SIP accounts of modems, contacts and files - and the prices of Teleleo, for integrators.
+    Teleleo public API v1: the modem functions of the platform - SMS, calls, call scenarios, mailings, redirections, USSD, Wi-Fi, VPN, SOCKS proxy, SIP accounts of modems, contacts and files - and the prices of Teleleo, for integrators and the Teleleo sites.
 
     ## Authentication
 
-    Every operation takes an API key in the `auth-key` header, except one: `GET /plan`, the prices and plans of Teleleo, is public and needs no key (`security: []`). A key sent with it must still be valid: an unknown, revoked or expired one answers `401`. Its answer is cached for 5 minutes, so a new price shows within 5 minutes.
+    Every operation takes an API key in the `auth-key` header, except two: `GET /pricing`, the prices and texts of a Teleleo site, and `GET /plan` (deprecated, use `GET /pricing`), the prices and plans of Teleleo, are public and need no key (`security: []`). A key sent with them must still be valid: an unknown, revoked or expired one answers `401`. Their answers are cached for 5 minutes, so a new price shows within 5 minutes.
 
     - **Organization API key** (`tlk_...`) - the key to use. It is created in the cabinet (the API keys of the organization, in its team settings) with a role, and acts in its own organization only, with the rights of that role (see Roles and capabilities). The `organization-id` header is not needed; a value that names another organization answers `403` with `error_message` `ORGANIZATION_ACCESS_FORBIDDEN`. The key is rate limited (see Rate limits).
     - **Legacy user key** - deprecated, removed in v2. The personal key of the cabinet (Settings - API key) acts only in the personal organization of its owner, with every right of the owner, and spends the request budget of its owner (see Rate limits). Move to an organization API key.
@@ -41,7 +41,7 @@ info:
     - when a modem the request names has no subscription: `dongle_id` in the path, the query or the body, `dongle_ids`, or the modem of an object the request names (a call, a mailing, a redirection - any modem of its condition, a call scenario, a follow-up SMS setting, a SOCKS proxy, a file of a call, a call scenario or a mailing);
     - on any operation, the data not bound to a modem included (contacts, contact groups, temporary files, generated speech), when no modem of the organization has a subscription.
 
-    A list leaves out the objects of modems without a subscription. `GET /dongle` and `GET /dongle/{dongle_id}` always answer, so an integration sees which modems are paid, and `GET /plan` takes no key and is not gated. A modem of another organization or an unknown one keeps the `*_NOT_FOUND*` answer of the operation. The cabinet keeps working without a subscription, and paying for the modem there opens the API again at once.
+    A list leaves out the objects of modems without a subscription. `GET /dongle` and `GET /dongle/{dongle_id}` always answer, so an integration sees which modems are paid, and `GET /pricing` and `GET /plan` take no key and are not gated. A modem of another organization or an unknown one keeps the `*_NOT_FOUND*` answer of the operation. The cabinet keeps working without a subscription, and paying for the modem there opens the API again at once.
 
     ## Rate limits
 
@@ -55,13 +55,13 @@ info:
     - **Errors** have one body for every operation, `ErrorResponseObject`: `{"is_successful": false, "code": <HTTP status>, "error_message": "<CODE>", "error_details": ["..."], "request_id": "..."}`. Act on `error_message`; `error_details` is human-readable text and may be empty; quote `request_id` to support. `x-error-codes` of an operation lists the `error_message` values specific to it; the ones below can come from any operation.
     - **Status codes**:
       - `400` - the request is invalid (`REQUEST_VALIDATION_EXCEPTION` and the codes of the operation), or an object it names is unknown or belongs to another account (an `error_message` with `NOT_FOUND`, for example `CONTACT_NOT_FOUND_EXCEPTION`; v1 answers 400, not 404, for a missing object);
-      - `401` - the `auth-key` is missing (except on `GET /plan`), unknown, revoked or expired, or the account behind it may not act: the key of an organization whose owner account is blocked answers `UNAUTHORIZED_EXCEPTION` (not `403`); a legacy user key of an account that is not active answers `USER_NOT_ACTIVE` on the operations with `x-served-by: backend` and `UNAUTHORIZED_EXCEPTION` on the others;
+      - `401` - the `auth-key` is missing (except on `GET /pricing` and `GET /plan`), unknown, revoked or expired, or the account behind it may not act: the key of an organization whose owner account is blocked answers `UNAUTHORIZED_EXCEPTION` (not `403`); a legacy user key of an account that is not active answers `USER_NOT_ACTIVE` on the operations with `x-served-by: backend` and `UNAUTHORIZED_EXCEPTION` on the others;
       - `403` - `PUBLIC_API_ROUTE_FORBIDDEN`: the request is outside the public API (for example another HTTP method on a public path), and the field refusals an operation names; `ORGANIZATION_CAPABILITY_FORBIDDEN`: the role of the key does not have the `x-required-capability` of the operation (see Roles and capabilities); `ORGANIZATION_ACCESS_FORBIDDEN`: the `organization-id` header names another organization (see Authentication);
       - `404` - `ROUTE_NOT_FOUND`: the path is not an operation of the API (and the few operations that say so);
       - `405` - `METHOD_NOT_ALLOWED`: a known path with a method no operation of the platform has;
       - `409` - where an operation says so;
       - `429` - `ORGANIZATION_API_KEY_RATE_LIMIT_EXCEEDED` on any operation, with the `Retry-After` header (see Rate limits); a legacy user key whose owner spent the request budget answers `RATE_LIMIT_EXCEEDED` with `Retry-After` on the operations with `x-served-by: backend-api` (see Rate limits); `POST /file/generate-speech` also answers `RATE_LIMIT_EXCEEDED` when its daily limit is spent;
-      - `503` - where an operation says so (`PLAN_CATALOG_UNAVAILABLE` of `GET /plan`): retry later.
+      - `503` - where an operation says so (`PRICING_UNAVAILABLE` of `GET /pricing`, `PLAN_CATALOG_UNAVAILABLE` of `GET /plan`): retry later.
 
       Any other 5xx answer is a failure on the server, not an outcome of the contract: retry later and quote `request_id` if it persists.
     - **Pagination**: `page` is 0-based (minimum 0), `limit` is 1 to 1000 (50 when only `page` is sent); a value outside the range answers 400. `limit` alone returns the first page of that size. Without `page` and `limit` a list returns every item, except `GET /mailing`, `GET /sms` and `GET /dongle/{dongle_id}/sms`, which then return the first 50. A paginated answer carries `total_count`.
@@ -69,7 +69,7 @@ info:
     - **Arrays** in the query are sent repeated with square brackets: `dongle_ids[]=1&dongle_ids[]=2`.
     - **Dates**: a date filter in the query takes `YYYY-MM-DD HH:MM:SS` in UTC or an RFC 3339 date-time with an offset (`2026-11-09T12:42:00Z`, `2026-11-09T15:42:00+03:00`, fractional seconds allowed; percent-encode `+` as `%2B`); any other value answers 400 `PARSING_DATE_TIME_EXCEPTION`. A request body field takes `YYYY-MM-DD HH:MM:SS` in UTC as the field says. Dates in answers are `YYYY-MM-DD HH:MM:SS` with optional fractional seconds (`.ffffff`), in UTC, without an offset.
     - `x-served-by` on an operation names the backend that implements it; it changes nothing for the client.
-    - `x-required-capability` on an operation names the capability the role of an organization API key needs for it (see Roles and capabilities): a string, or a list when the operation needs all of several. `GET /plan` needs no key and has none.
+    - `x-required-capability` on an operation names the capability the role of an organization API key needs for it (see Roles and capabilities): a string, or a list when the operation needs all of several. `GET /pricing` and `GET /plan` need no key and have none.
     - `x-min-firmware` on an operation that depends on the modem firmware names the lowest firmware version (`X.Y.Z`) that supports it; the description of the operation says what an older firmware answers. The firmware version of a modem is `firmware_version` in `GET /dongle`.
 
     ## Versioning
@@ -82,7 +82,7 @@ info:
   license:
     name: MIT
     url: https://github.com/teleleo-com/teleleo-openapi/blob/main/LICENSE
-  version: 1.3.0
+  version: 1.5.0
 servers:
 - url: https://app.teleleo.com/react_api
   description: API server
@@ -4766,13 +4766,17 @@ paths:
       - Plan
       summary: List plans and prices
       operationId: getPlanList
-      description: 'The prices of Teleleo and what each plan or product includes, in one currency: the subscriptions of the cabinet (monthly and yearly, paid per modem) and the products of the store (the modem alone and the modem with months of subscription). Public, the one operation without a key: no auth-key is needed, but a key sent with it must be valid, or the answer is 401. A subscription costs what the cabinet charges for it; a product costs what the store asks in that currency, with the store page in url. The answer is cached for 5 minutes, so a new price shows within 5 minutes. When the prices cannot be read, the last good answer is served for up to 24 hours (updated_at tells how old it is); with none, 503 PLAN_CATALOG_UNAVAILABLE.'
+      description: 'Deprecated since 1.5.0: use GET /pricing, which answers the same subscriptions and products with their prices in every currency, named in the language of a Teleleo site, with the features of the site. Removed in v2, not before 2027-03-10. The prices of Teleleo and what each plan or product includes: the subscriptions of the cabinet (monthly and yearly, paid per modem) and the products of the store (the modem alone, the modem with months of subscription and the modem with a lifetime subscription), each with its price in every currency it has one in (prices: GBP, then EUR), and the free trial of a new modem (trial). Look a subscription up by plan and a product by handle: keys that never change. The subscriptions and products, their order and their prices are the same whatever currency is asked for. Public, without a key, as GET /pricing: no auth-key is needed, but a key sent with it must be valid, or the answer is 401. A subscription costs what the cabinet charges for it; a product costs what the store asks in the market of that currency, with the store page in url. The deprecated currency parameter picks only the currency of the deprecated field price; read the price in the currency you need from prices instead. The answer is cached for 5 minutes, so a new price shows within 5 minutes. When the prices of a currency cannot be read, its last good prices are served for up to 24 hours (updated_at tells how old the oldest of them is). A currency with no prices of the last 24 hours is left out of prices and the answer still comes with what the other currency lists; only when no currency has prices to serve the answer is 503 PLAN_CATALOG_UNAVAILABLE.'
+      deprecated: true
+      x-sunset: '2027-03-10'
       security: []
       x-served-by: backend-api
       parameters:
       - name: currency
         in: query
-        description: The currency of the prices. Any other value answers 400 PLAN_CURRENCY_NOT_SUPPORTED.
+        description: 'Deprecated since 1.4.0: read the price in the currency you need from prices, which carries every currency. The currency of the deprecated field price, and nothing else: the subscriptions, products and prices listed are the same for every value. Any other value answers 400 PLAN_CURRENCY_NOT_SUPPORTED.'
+        deprecated: true
+        x-sunset: '2027-03-10'
         schema:
           type: string
           enum:
@@ -4795,10 +4799,72 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '503':
-          description: 'Service unavailable: PLAN_CATALOG_UNAVAILABLE, the prices cannot be read now and no answer of the last 24 hours is left to serve. Retry after the seconds of the Retry-After header.'
+          description: 'Service unavailable: PLAN_CATALOG_UNAVAILABLE, the prices cannot be read now in any currency and no answer of the last 24 hours is left to serve. Retry after the seconds of the Retry-After header.'
           headers:
             Retry-After:
               description: The seconds (1-60) until the prices are read again.
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 60
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+  /pricing:
+    get:
+      tags:
+      - Pricing
+      summary: Prices and texts of a Teleleo site
+      operationId: getPricing
+      description: 'What a Teleleo site shows next to its prices, in one request: the subscriptions of the cabinet (monthly and yearly, paid per modem) and the products of the store (the modem alone, the modem with months of subscription and the modem with a lifetime subscription), each with its prices in every currency it has one in, and the features the site lists, all named in the language asked for. Look a subscription and a product up by id: keys that never change, the plan and handle of GET /plan. The subscriptions and products, their order, prices, url and is_available are those of GET /plan; site and lang change only the texts. A text without a translation into lang is answered in English. Public, without a key: no auth-key is needed, but a key sent with it must be valid, or the answer is 401. The answer is cached for 5 minutes, so a new price or text shows within 5 minutes; when Shopify cannot be read, the last good prices and texts are served for up to 24 hours, and texts of lang that cannot be read are answered in English. Only when there are no prices, or no texts in lang nor in English, to serve the answer is 503 PRICING_UNAVAILABLE.'
+      security: []
+      x-served-by: backend-api
+      parameters:
+      - name: site
+        in: query
+        description: 'The Teleleo site the answer is for: it picks the features listed, in the order of that site. A site that lists no features answers an empty features list. Any other value answers 400 PRICING_SITE_NOT_SUPPORTED.'
+        schema:
+          type: string
+          enum:
+          - main
+          - corp
+          - ai
+          - it
+          default: main
+        example: ai
+      - name: lang
+        in: query
+        description: 'The language of the names and the features: English, Spanish, French or simplified Chinese. A text without a translation is answered in English. Any other value (lower case only, zh-CN as written) answers 400 PRICING_LANGUAGE_NOT_SUPPORTED.'
+        schema:
+          type: string
+          enum:
+          - en
+          - es
+          - fr
+          - zh-CN
+          default: en
+        example: es
+      x-error-codes:
+      - PRICING_SITE_NOT_SUPPORTED
+      - PRICING_LANGUAGE_NOT_SUPPORTED
+      - PRICING_UNAVAILABLE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PricingResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: 'Service unavailable: PRICING_UNAVAILABLE, the prices cannot be read now, or the texts cannot be read in lang nor in English, and nothing of the last 24 hours is left to serve. Retry after the seconds of the Retry-After header.'
+          headers:
+            Retry-After:
+              description: The seconds (1-60) until the prices and texts are read again.
               schema:
                 type: integer
                 minimum: 1
@@ -6840,33 +6906,28 @@ components:
           $ref: '#/components/schemas/PbxSipUser'
       type: object
     PlanCatalog:
-      description: The prices of Teleleo in one currency and what each plan or product includes (see GET /plan).
+      description: The prices of Teleleo in every currency, what each plan or product includes and the trial of a new modem (see GET /plan).
       required:
-      - currency
       - subscriptions
       - products
+      - trial
       - updated_at
       properties:
-        currency:
-          type: string
-          description: The currency of every price of the answer.
-          enum:
-          - GBP
-          - EUR
-          example: GBP
         subscriptions:
           type: array
-          description: The subscriptions of the cabinet, in the order Teleleo shows them; monthly before yearly unless that order says otherwise.
+          description: The subscriptions of the cabinet, one per plan, in the order Teleleo shows them; monthly before yearly unless that order says otherwise.
           items:
             $ref: '#/components/schemas/PlanSubscription'
         products:
           type: array
-          description: The products of the store, the modem alone first (subscription_months null), then by subscription_months ascending, then by title.
+          description: The products of the store, one per handle, the modem alone first (subscription_months null), then by subscription_months ascending, then by title. Only the products of the handles listed in PlanProduct are answered; another product of the store is not.
           items:
             $ref: '#/components/schemas/PlanProduct'
+        trial:
+          $ref: '#/components/schemas/PlanTrial'
         updated_at:
           type: string
-          description: When the prices of this answer were read; up to 24 hours old when they could not be read since (see GET /plan). UTC, `YYYY-MM-DD HH:MM:SS[.ffffff]`.
+          description: When the prices of this answer were read, the oldest read among the currencies in prices; up to 24 hours old when they could not be read since (see GET /plan). UTC, `YYYY-MM-DD HH:MM:SS[.ffffff]`.
           pattern: ^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?$
           example: '2026-11-30 21:00:00'
       type: object
@@ -6875,12 +6936,32 @@ components:
         data:
           $ref: '#/components/schemas/PlanCatalog'
       type: object
+    PlanPrice:
+      description: A price in one currency.
+      required:
+      - currency
+      - value
+      properties:
+        currency:
+          type: string
+          description: The currency of value.
+          enum:
+          - GBP
+          - EUR
+          example: GBP
+        value:
+          type: number
+          description: 'The amount in units of the currency, a number with at most two digits after the point: 10 for 10.00, 9.99 for 9.99.'
+          minimum: 0
+          example: 10
+      type: object
     PlanProduct:
       description: A product of the Teleleo store.
       required:
       - handle
       - title
       - price
+      - prices
       - subscription_months
       - features
       - url
@@ -6888,7 +6969,7 @@ components:
       properties:
         handle:
           type: string
-          description: The id of the product in the store; the last segment of url.
+          description: 'The key of the product, which never changes: look the product up by it. One of teleleo-modem (the modem alone), teleleo-modem-1-month, teleleo-modem-6-months, teleleo-modem-12-months (the modem with 1, 6 or 12 months of subscription) and teleleo-modem-lifetime (the modem with a lifetime subscription); a new product gets a new key. It is not read from the store: when the store moves the page of the product, url changes and handle does not.'
           example: teleleo-modem
         title:
           type: string
@@ -6896,9 +6977,22 @@ components:
           example: Teleleo Modem
         price:
           type: string
-          description: The lowest price of the product in the currency of the answer, a decimal with two digits after the point.
+          description: 'Deprecated since 1.4.0: use prices. The lowest price of the product in the currency of the currency parameter (GBP by default), a decimal with two digits after the point; the same amount as the entry of prices in that currency. Null when the product has no price in that currency: its market does not sell it, or the prices of that currency cannot be read now (see GET /plan).'
           pattern: ^\d+\.\d{2}$
           example: '35.00'
+          nullable: true
+          deprecated: true
+          x-sunset: '2027-03-10'
+        prices:
+          type: array
+          description: The lowest price of the product in every currency whose market sells it, one entry per currency, GBP first, then EUR. A currency whose market does not sell the product, or whose prices cannot be read now (see GET /plan), is left out, never null.
+          items:
+            $ref: '#/components/schemas/PlanPrice'
+          example:
+          - currency: GBP
+            value: 35
+          - currency: EUR
+            value: 42
         subscription_months:
           type: integer
           description: The months of subscription that come with the modem; null for the modem alone.
@@ -6913,7 +7007,7 @@ components:
           - 4G USB modem for your own SIM card
         url:
           type: string
-          description: The page of the product in the store.
+          description: The page of the product in the store. It follows the store, so it may change; handle does not.
           format: uri
           example: https://teleleo.com/products/teleleo-modem
         is_available:
@@ -6929,11 +7023,12 @@ components:
       - period_type
       - period
       - price
+      - prices
       - features
       properties:
         plan:
           type: string
-          description: The plan.
+          description: 'The plan: the key of the subscription, which never changes.'
           enum:
           - monthly
           - yearly
@@ -6955,9 +7050,22 @@ components:
           example: 1
         price:
           type: string
-          description: The price of one billing period in the currency of the answer, a decimal with two digits after the point.
+          description: 'Deprecated since 1.4.0: use prices. The price of one billing period in the currency of the currency parameter (GBP by default), a decimal with two digits after the point; the same amount as the entry of prices in that currency. Null when the plan has no price in that currency: it is not sold in it, or the prices of that currency cannot be read now (see GET /plan).'
           pattern: ^\d+\.\d{2}$
           example: '10.00'
+          nullable: true
+          deprecated: true
+          x-sunset: '2027-03-10'
+        prices:
+          type: array
+          description: The price of one billing period in every currency the plan is sold in, one entry per currency, GBP first, then EUR. A currency the plan is not sold in, or whose prices cannot be read now (see GET /plan), is left out, never null.
+          items:
+            $ref: '#/components/schemas/PlanPrice'
+          example:
+          - currency: GBP
+            value: 10
+          - currency: EUR
+            value: 12
         features:
           type: array
           description: What the plan includes, one line each, in the order to show them; empty when Teleleo has not described the plan.
@@ -6966,6 +7074,197 @@ components:
           example:
           - SMS and calls of your SIM from the web and the app
           - Forwarding of SMS and calls
+      type: object
+    PlanTrial:
+      description: 'The free trial every new modem gets: it is counted from the first activation of the modem, and a subscription, or the months of subscription that come with a product, start after it.'
+      required:
+      - period_type
+      - period
+      properties:
+        period_type:
+          type: string
+          description: The unit of period.
+          enum:
+          - day
+          example: day
+        period:
+          type: integer
+          description: The length of the trial, in period_type.
+          minimum: 0
+          example: 30
+      type: object
+    PricingResponse:
+      properties:
+        data:
+          $ref: '#/components/schemas/Pricing'
+      type: object
+    Pricing:
+      description: The prices and texts of a Teleleo site (see GET /pricing).
+      required:
+      - subscriptions
+      - products
+      - features
+      properties:
+        subscriptions:
+          type: array
+          description: The subscriptions of the cabinet, one per id, in the order of GET /plan.
+          items:
+            $ref: '#/components/schemas/PricingSubscription'
+        products:
+          type: array
+          description: The products of the store, one per id, in the order of GET /plan; a product of the store without one of the ids is not listed.
+          items:
+            $ref: '#/components/schemas/PricingProduct'
+        features:
+          type: array
+          description: What the site lists as the features of Teleleo, in the order to show them; empty for a site that lists none.
+          items:
+            $ref: '#/components/schemas/PricingFeature'
+      type: object
+    PricingSubscription:
+      description: A subscription of the cabinet; a subscription is paid per modem.
+      required:
+      - id
+      - name
+      - period_type
+      - period
+      - prices
+      properties:
+        id:
+          type: string
+          description: 'The plan: the key of the subscription, which never changes (plan of GET /plan).'
+          enum:
+          - monthly
+          - yearly
+          example: monthly
+        name:
+          type: string
+          description: The name of the plan in lang, in English without a translation.
+          example: Monthly
+        period_type:
+          type: string
+          description: The unit of the billing period.
+          enum:
+          - month
+          - year
+          example: month
+        period:
+          type: integer
+          description: The length of the billing period, in period_type.
+          example: 1
+        prices:
+          $ref: '#/components/schemas/PricingPrices'
+      type: object
+    PricingPrices:
+      description: 'The price in every currency the item is sold in, by currency code: a decimal string with two digits after the point. A currency the item is not sold in, or whose prices cannot be read now, is left out, never null.'
+      properties:
+        GBP:
+          type: string
+          description: The price in pounds sterling.
+          pattern: ^\d+\.\d{2}$
+          example: '10.00'
+        EUR:
+          type: string
+          description: The price in euros.
+          pattern: ^\d+\.\d{2}$
+          example: '12.00'
+      additionalProperties: false
+      type: object
+    PricingProduct:
+      description: A product of the Teleleo store.
+      required:
+      - id
+      - name
+      - prices
+      - trial
+      - prepaid
+      - url
+      - is_available
+      properties:
+        id:
+          type: string
+          description: 'The key of the product, which never changes: look the product up by it (handle of GET /plan). One of teleleo-modem (the modem alone), teleleo-modem-lifetime (the modem with a lifetime subscription), teleleo-modem-1-month, teleleo-modem-6-months and teleleo-modem-12-months (the modem with 1, 6 or 12 months of subscription); a new product gets a new key.'
+          example: teleleo-modem
+        name:
+          type: string
+          description: The name of the product in the store, in lang; in English without a translation.
+          example: Teleleo Modem
+        prices:
+          $ref: '#/components/schemas/PricingPrices'
+        trial:
+          type: object
+          description: The free trial the modem gets, counted from its first activation; the months of subscription that come with the product start after it. Null for the modem with a lifetime subscription, which never pays one.
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/PricingTrial'
+        prepaid:
+          type: object
+          description: 'The subscription that comes with the product: months (period_type month, period the months) or a lifetime subscription (period_type lifetime, period null); null for the modem alone.'
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/PricingPrepaid'
+        url:
+          type: string
+          format: uri
+          description: The page of the product in the store. It follows the store, so it may change; id does not.
+          example: https://teleleo.com/products/teleleo-modem
+        is_available:
+          type: boolean
+          description: Whether the store sells the product now.
+          example: true
+      type: object
+    PricingTrial:
+      description: A free trial.
+      required:
+      - period_type
+      - period
+      properties:
+        period_type:
+          type: string
+          description: The unit of period.
+          enum:
+          - day
+          example: day
+        period:
+          type: integer
+          description: The length of the trial, in period_type.
+          minimum: 0
+          example: 30
+      type: object
+    PricingPrepaid:
+      description: The subscription paid with a product.
+      required:
+      - period_type
+      - period
+      properties:
+        period_type:
+          type: string
+          description: The unit of period; lifetime for a subscription that never ends.
+          enum:
+          - month
+          - lifetime
+          example: month
+        period:
+          type: integer
+          description: The months of subscription; null for a lifetime subscription.
+          minimum: 1
+          nullable: true
+          example: 6
+      type: object
+    PricingFeature:
+      description: A feature a Teleleo site lists.
+      required:
+      - id
+      - text
+      properties:
+        id:
+          type: string
+          description: The key of the feature, which never changes.
+          example: own_number
+        text:
+          type: string
+          description: The feature in lang, in English without a translation.
+          example: Calls and texts on the SIM's own number
       type: object
     PublicVpnSession:
       required:
@@ -7951,4 +8250,6 @@ tags:
 - name: Sip
   description: SIP accounts of the modems.
 - name: Plan
-  description: 'Prices of Teleleo: the subscriptions of the cabinet and the products of the store. Public, without a key.'
+  description: 'Prices of Teleleo: the subscriptions of the cabinet and the products of the store. Public, without a key. Deprecated: use Pricing.'
+- name: Pricing
+  description: 'Prices and texts of a Teleleo site: the subscriptions, the products and the features, in the language of the site. Public, without a key.'
