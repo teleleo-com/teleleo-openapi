@@ -2,6 +2,18 @@
 
 All notable changes to the Teleleo public API specification. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [semver](https://semver.org/).
 
+## [1.6.0] - 2026-12-03
+
+Released as a minor version on the decision of Teleleo, although by the Versioning rules of `info.description` removing an operation is a major release, and a deprecated operation is removed only in a major release after its `x-sunset`. `GET /plan` is removed before the date it announced: it was published in 1.3.0 on 2026-12-02 and replaced by `GET /pricing` in 1.5.0 a day later, so it lived one day and has no clients. What else is announced for v2 (the legacy user key and the other deprecated parts) is not touched and keeps its dates.
+
+### Removed
+
+- `GET /plan`, deprecated in 1.5.0 with `x-sunset` 2027-03-10, with its `currency` parameter, its codes `PLAN_CURRENCY_NOT_SUPPORTED` and `PLAN_CATALOG_UNAVAILABLE`, the schemas `PlanCatalog`, `PlanListResponse`, `PlanPrice`, `PlanProduct`, `PlanSubscription`, `PlanTrial` and the tag `Plan`. Use `GET /pricing`: the same subscriptions and products, keyed by the same values (`id` of a subscription is the former `plan`, `id` of a product the former `handle`), with their prices in every currency, their trial and prepaid subscription and the features of a site, without a key. The path now answers as any unknown path does, `404 ROUTE_NOT_FOUND`. `GET /pricing` is the one operation without a key (Authentication of `info.description`).
+
+### Fixed
+
+- `GET /pricing`: `trial` and `prepaid` of `PricingProduct` declare `type: object` next to `nullable: true`; OpenAPI 3.0 ignores `nullable` without a `type`, so a validator or a generated client could refuse their `null`. The answer is not changed. The copy of 1.5.0 published in this repository declared it already.
+
 ## [1.5.0] - 2026-12-03
 
 ### Added

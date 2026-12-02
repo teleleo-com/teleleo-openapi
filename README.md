@@ -2,7 +2,7 @@
 
 Teleleo is a platform for managing SIM-card modems from the cloud: SMS, calls, USSD, mailings, redirections, Wi-Fi, VPN and SOCKS proxy. This repository holds the official OpenAPI 3.0 description of the Teleleo REST API v1.
 
-- **Spec:** [`openapi.yaml`](openapi.yaml), version 1.5.0, 88 operations
+- **Spec:** [`openapi.yaml`](openapi.yaml), version 1.6.0, 87 operations
 - **Base URL:** `https://app.teleleo.com/react_api`
 - **Auth:** the `auth-key` header with an organization API key (`tlk_...`), created in the Teleleo cabinet in the team settings of the organization with a role: `owner`, `admin`, `member` or `viewer`. The personal key from Settings → API key still works but is deprecated and will be removed in v2
 
