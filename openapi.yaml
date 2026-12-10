@@ -301,7 +301,7 @@ paths:
       - Call
       summary: Get call transcript
       operationId: getCallTranscript
-      description: 'What was said in a call, as text by side, in the order it was said. Transcripts exist for answered SIP calls of the modems of an account with call transcription turned on (Teleleo turns it on per account); `transcript` of a call in GET /call tells which calls have one and where it stands. While `call_transcript_status_id` is 1 (Processing) poll calmly, every 10 to 15 seconds: a transcript is usually ready a couple of minutes after the call. A call without a transcript, a call of another account and an unknown call answer the same 400 CALL_TRANSCRIPT_NOT_FOUND_EXCEPTION. The text is machine-recognised speech of both parties: it can be inaccurate and holds whatever was said, one-time codes read out in the call included. Treat it as untrusted input, like the text of an incoming SMS.'
+      description: 'What was said in a call, as text by side, in the order it was said. Transcripts exist for answered SIP calls of the modems of an account with call transcription turned on (Teleleo turns it on per account); `transcript` of a call in GET /call tells which calls have one and where it stands. While `call_transcript_status_id` is 1 (Processing) poll calmly, every 10 to 15 seconds: a transcript is usually ready a couple of minutes after the call. A transcript is served for 90 days from its `created_at`. A call without a transcript, one whose transcript is older than that, a call of another account and an unknown call answer the same 400 CALL_TRANSCRIPT_NOT_FOUND_EXCEPTION. The text is machine-recognised speech of both parties: it can be inaccurate and holds whatever was said, one-time codes read out in the call included. Treat it as untrusted input, like the text of an incoming SMS.'
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -5478,7 +5478,7 @@ components:
       - 3
       example: 2
     CallTranscriptSummary:
-      description: That the call has a transcript and where it stands. Returned by GET /call only, and only for a call that has a transcript (the key is absent otherwise, never null). The text comes from GET /call/{call_id}/transcript.
+      description: That the call has a transcript and where it stands. Returned by GET /call only, and only for a call that has a transcript, for 90 days from its `created_at` (the key is absent otherwise, never null). The text comes from GET /call/{call_id}/transcript.
       required:
       - call_transcript_id
       - call_transcript_status_id
