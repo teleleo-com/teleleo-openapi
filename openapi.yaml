@@ -2,7 +2,7 @@ openapi: 3.0.0
 info:
   title: Teleleo Public API
   description: |
-    Teleleo public API v1: the modem functions of the platform - SMS, calls, call scenarios, mailings, redirections, USSD, Wi-Fi, VPN, SOCKS proxy, SIP accounts of modems, contacts and files - and the prices of Teleleo, for integrators and the Teleleo sites.
+    Teleleo public API v1: the modem functions of the platform - SMS, calls, call scenarios, mailings, redirections, USSD, Wi-Fi, VPN, SOCKS proxy, SIP accounts of modems, contacts and files, a webhook when a modem goes offline or comes back, and signed requests to the client - and the prices of Teleleo, for integrators and the Teleleo sites.
 
     ## Authentication
 
@@ -25,14 +25,15 @@ info:
     | `sms.send` | sending SMS, changing and deleting them | yes | yes | yes | - |
     | `call.view` | calls | yes | yes | yes | yes |
     | `call.make` | making and deleting calls, SIP accounts | yes | yes | yes | - |
-    | `automation.view` | mailings, redirections, call scenarios, follow-up SMS | yes | yes | yes | yes |
+    | `automation.view` | mailings, redirections, call scenarios, follow-up SMS, the modem webhook | yes | yes | yes | yes |
     | `automation.manage` | changing them, temporary audio files | yes | yes | yes | - |
     | `contact.view` | contacts and contact groups | yes | yes | yes | yes |
     | `contact.manage` | changing them, import | yes | yes | yes | - |
     | `network.view` | VPN sessions, SOCKS proxies, devices on the modem Wi-Fi | yes | yes | - | - |
     | `network.manage` | VPN and SOCKS proxy changes | yes | yes | - | - |
+    | `api_key.manage` | the signing secret of the requests Teleleo sends (see Webhooks and request signing) | yes | yes | yes | - |
 
-    An operation a role may call can still hide part of its answer from that role: the modem credentials come as `null` without the capability their description names (`public_vpn_login` and `public_vpn_password` - `network.view`; `hotspot_password` and `wifi_extender_password` - `device.manage`; `bootstrap_dongle.pbx_sip_user` - `call.make`), `public_vpn_server` is absent and `public_vpn_endpoint` is `null` without `network.view`, and the delivery targets of a redirection (`url`, `telegram_chat_ids`, `email`, `emails` in `params`) are absent without `automation.manage`. `GET /file/{file_id}` serves a file by what refers to it: a call recording needs `call.view`, the audio of a call scenario or a mailing `automation.view`.
+    An operation a role may call can still hide part of its answer from that role: the modem credentials come as `null` without the capability their description names (`public_vpn_login` and `public_vpn_password` - `network.view`; `hotspot_password` and `wifi_extender_password` - `device.manage`; `bootstrap_dongle.pbx_sip_user` - `call.make`), `public_vpn_server` is absent and `public_vpn_endpoint` is `null` without `network.view`, the delivery targets of a redirection (`url`, `telegram_chat_ids`, `email`, `emails` in `params`) are absent without `automation.manage`, and the `url` of the modem webhook is `null` without it. `GET /file/{file_id}` serves a file by what refers to it: a call recording needs `call.view`, the audio of a call scenario or a mailing `automation.view`.
 
     ## Subscription
 
@@ -61,7 +62,7 @@ info:
       - `405` - `METHOD_NOT_ALLOWED`: a known path with a method no operation of the platform has;
       - `409` - where an operation says so;
       - `429` - `ORGANIZATION_API_KEY_RATE_LIMIT_EXCEEDED` on any operation, with the `Retry-After` header (see Rate limits); a legacy user key whose owner spent the request budget answers `RATE_LIMIT_EXCEEDED` with `Retry-After` on the operations with `x-served-by: backend-api` (see Rate limits); `POST /file/generate-speech` also answers `RATE_LIMIT_EXCEEDED` when its daily limit is spent;
-      - `503` - where an operation says so (`PRICING_UNAVAILABLE` of `GET /pricing`): retry later.
+      - `503` - where an operation says so (`PRICING_UNAVAILABLE` of `GET /pricing`, `ORGANIZATION_WEBHOOK_UNAVAILABLE` and `ORGANIZATION_SIGNING_SECRET_UNAVAILABLE` of the webhook and signing operations): retry later.
 
       Any other 5xx answer is a failure on the server, not an outcome of the contract: retry later and quote `request_id` if it persists.
     - **Pagination**: `page` is 0-based (minimum 0), `limit` is 1 to 1000 (50 when only `page` is sent); a value outside the range answers 400. `limit` alone returns the first page of that size. Without `page` and `limit` a list returns every item, except `GET /mailing`, `GET /sms` and `GET /dongle/{dongle_id}/sms`, which then return the first 50. A paginated answer carries `total_count`.
@@ -71,6 +72,63 @@ info:
     - `x-served-by` on an operation names the backend that implements it; it changes nothing for the client.
     - `x-required-capability` on an operation names the capability the role of an organization API key needs for it (see Roles and capabilities): a string, or a list when the operation needs all of several. `GET /pricing` needs no key and has none.
     - `x-min-firmware` on an operation that depends on the modem firmware names the lowest firmware version (`X.Y.Z`) that supports it; the description of the operation says what an older firmware answers. The firmware version of a modem is `firmware_version` in `GET /dongle`.
+
+    ## Webhooks and request signing
+
+    **Modem webhook.** An organization sets one URL (`PUT /organization/webhook`, an http or https URL of a public host). Teleleo POSTs an event there, `Content-Type: application/json`, when a modem of the organization goes offline (`dongle.offline`) and when it comes back (`dongle.online`). The body is `DongleNetworkWebhookEvent`:
+
+    ```json
+    {"event_id": "0b6c8a3e-7d1f-4c2a-9e55-2f0d7c1b9a10", "event": "dongle.offline", "occurred_at": "2026-12-02 10:00:00",
+     "dongle": {"dongle_id": 1, "name": "Office", "number": "+447700900000"},
+     "dongle_online_status": 1, "offline_since": "2026-12-02 09:58:00"}
+    ```
+
+    - `dongle.offline` is sent at the moment the owner of the modem would get the offline email, and only if the modem has not come back within 60 seconds after it; a modem back within those 60 seconds sends neither event. `dongle.online` follows only a `dongle.offline` that became due (passed the debounce), whether or not its delivery succeeded.
+    - Only modems with a subscription (a trial counts) send events, checked when the event happens and again before each attempt. A modem that cannot determine its phone number (`dongle_online_error_code_id` 1) sends no events. A webhook switched on while a modem is offline does not send `dongle.online` for it.
+    - Delivery: up to 5 attempts - the first when the event is due (for dongle.offline, after the 60 s debounce, or up to 2 minutes later while a modem that came back within the debounce is still reconnecting), each next one 1, 5, 30 and 120 minutes after the previous failed attempt. An attempt succeeds when a 2xx status arrives; Teleleo waits at most 10 seconds for the whole exchange, and no answer in that time is a failure; a request that cannot be signed (see Signing) is not sent and counts as a failed attempt; a redirect is not followed and counts as a failure. At most 2 requests to the URL of an organization are in flight at a time. A new URL or `DELETE /organization/webhook` cancels the deliveries still waiting.
+    - `dongle_online_status` is the status `GET /dongle` would show for the modem at `occurred_at`. For `dongle.offline` it is usually 1 (Offline), but the event of a modem that went silent while rebooting, updating its firmware, reconnecting or in an error carries 7, 6, 2 or 3. Whether the modem went offline or came back is told by `event`, not by this field.
+    - The order of events is not guaranteed: compare `occurred_at` and keep the latest state of a modem. The same event can arrive more than once: deduplicate by `event_id`, which every attempt of an event keeps, as it keeps the body byte for byte.
+
+    **Signing.** With a signing secret (`POST /organization/signing-secret`, `api_key.manage`) every request Teleleo sends to a URL of the organization carries two headers: the webhook above, HTTP redirections (types 4 and 5) and the SMS status callback (`callback_url` of `POST /dongle/{dongle_id}/outgoing-sms`). A signed request is sent with `Content-Type: application/json`. Without a secret the requests go out as before, without these headers; HTTP redirections and the SMS status callback then carry the same JSON body with `Content-Type: application/x-www-form-urlencoded`. Issuing a secret thus changes their `Content-Type`: a receiver that picks its parser by that header should accept both before the secret is issued.
+
+    - `X-Teleleo-Timestamp`: the time the request was signed, in Unix seconds.
+    - `X-Teleleo-Signature`: `v1=<hex>`, the lowercase hex HMAC-SHA256 of `<timestamp>.<raw body>` with the whole secret string (`whsec_...`, as `GET /organization/signing-secret` returns it, not decoded) as the key. For 24 hours after a rotation the header carries a second `v1=` made with the previous secret, after a comma (`previous_secret_expires_at` says until when).
+
+    Accept a request when any `v1=` matches and the timestamp is at most 300 seconds away from your clock. Compute over the raw body as received, before parsing the JSON, and compare in constant time. The redirections and the callback are signed when they are queued: one delayed by more than 5 minutes arrives with a timestamp that check refuses. `DELETE /organization/signing-secret` switches signing off.
+
+    PHP:
+
+    ```php
+    $body = file_get_contents('php://input');
+    $timestamp = $_SERVER['HTTP_X_TELELEO_TIMESTAMP'] ?? '';
+    $valid = false;
+    if (ctype_digit($timestamp) && abs(time() - (int) $timestamp) <= 300) {
+        $expected = hash_hmac('sha256', $timestamp . '.' . $body, $secret);
+        foreach (explode(',', $_SERVER['HTTP_X_TELELEO_SIGNATURE'] ?? '') as $part) {
+            $part = trim($part);
+            if (str_starts_with($part, 'v1=') && hash_equals($expected, substr($part, 3))) {
+                $valid = true;
+            }
+        }
+    }
+    ```
+
+    Node.js (`rawBody` is the body as a Buffer, before JSON parsing, for example from `express.raw({type: 'application/json'})`):
+
+    ```js
+    const crypto = require('crypto');
+
+    function isValid(rawBody, timestamp, header, secret) {
+      if (!/^\d+$/.test(timestamp || '') || Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return false;
+      const expected = crypto.createHmac('sha256', secret).update(timestamp + '.').update(rawBody).digest();
+      return (header || '').split(',').some((part) => {
+        const [version, hex] = part.trim().split('=');
+        return version === 'v1' && /^[0-9a-f]{64}$/.test(hex || '')
+          && crypto.timingSafeEqual(expected, Buffer.from(hex, 'hex'));
+      });
+    }
+    // isValid(req.body, req.get('X-Teleleo-Timestamp'), req.get('X-Teleleo-Signature'), secret)
+    ```
 
     ## Versioning
 
@@ -82,7 +140,7 @@ info:
   license:
     name: MIT
     url: https://github.com/teleleo-com/teleleo-openapi/blob/main/LICENSE
-  version: 1.6.0
+  version: 1.7.0
 servers:
 - url: https://app.teleleo.com/react_api
   description: API server
@@ -869,7 +927,7 @@ paths:
           type: boolean
       - name: is_short
         in: query
-        description: 'Short mode: only dongle_id, name, number, is_trial, is_tariff_package_active, is_lifetime, dongle_online_status, dongle_online_error_code_id, dongle_call_type_id and is_wifi_extender_processing per modem; the cheapest call, also fit to check that the key works.'
+        description: 'Short mode: only dongle_id, name, number, is_trial, is_tariff_package_active, is_lifetime, dongle_online_status, dongle_online_error_code_id, dongle_call_type_id, is_wifi_extender_processing and is_sim_inserted per modem; the cheapest call, also fit to check that the key works.'
         schema:
           type: boolean
       - name: is_tariff_package_active
@@ -1163,6 +1221,7 @@ paths:
       - MAILING_MANAGEMENT_DONGLE_SMS_LIMIT_EXCEEDED
       - TMP_FILE_NOT_FOUND
       - DONGLE_FIRMWARE_UPDATING_EXCEPTION
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
@@ -1179,7 +1238,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the mailing is created as planned (mailing_status_id 2) while its modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. A mailing created in another status, a draft for example, is accepted.'
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the mailing is created as planned (mailing_status_id 2) while its modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. DONGLE_SIM_NOT_INSERTED_EXCEPTION, the mailing is created as planned while its modem has no SIM card or an unusable one (is_sim_inserted false) and nothing is created; retry after a working SIM card is inserted and is_sim_inserted turns true. A mailing created in another status, a draft for example, is accepted.'
           content:
             application/json:
               schema:
@@ -1220,6 +1279,7 @@ paths:
       - MAILING_MANAGEMENT_CONTACT_GROUP_NOT_FOUND
       - MAILING_MANAGEMENT_DONGLE_SMS_LIMIT_EXCEEDED
       - DONGLE_FIRMWARE_UPDATING_EXCEPTION
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
@@ -1236,7 +1296,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the mailing is created as planned (mailing_status_id 2) while its modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. A mailing created in another status, a draft for example, is accepted.'
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the mailing is created as planned (mailing_status_id 2) while its modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. DONGLE_SIM_NOT_INSERTED_EXCEPTION, the mailing is created as planned while its modem has no SIM card or an unusable one (is_sim_inserted false) and nothing is created; retry after a working SIM card is inserted and is_sim_inserted turns true. A mailing created in another status, a draft for example, is accepted.'
           content:
             application/json:
               schema:
@@ -1272,6 +1332,7 @@ paths:
       - TMP_FILE_NOT_FOUND
       - DONGLE_FIRMWARE_UPDATING_EXCEPTION
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       responses:
         '200':
           description: successful operation
@@ -1286,7 +1347,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the mailing is created as planned (mailing_status_id 2) while its modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. A mailing created in another status, a draft for example, is accepted.'
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the mailing is created as planned (mailing_status_id 2) while its modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. DONGLE_SIM_NOT_INSERTED_EXCEPTION, the mailing is created as planned while its modem has no SIM card or an unusable one (is_sim_inserted false) and nothing is created; retry after a working SIM card is inserted and is_sim_inserted turns true. A mailing created in another status, a draft for example, is accepted.'
           content:
             application/json:
               schema:
@@ -1380,6 +1441,7 @@ paths:
       - MAILING_MANAGEMENT_DONGLE_SMS_LIMIT_EXCEEDED
       - TMP_FILE_NOT_FOUND
       - DONGLE_FIRMWARE_UPDATING_EXCEPTION
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       - SMS_ERROR_IDENTIFIER_EMPTY_MESSAGE
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
@@ -1396,7 +1458,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the request switches the mailing to planned (mailing_status_id 2) while its modem is updating its firmware (dongle_online_status 6) and nothing is changed; retry after the update completes. Updates that do not switch the mailing to planned are accepted.'
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the request switches the mailing to planned (mailing_status_id 2) while its modem is updating its firmware (dongle_online_status 6) and nothing is changed; retry after the update completes. DONGLE_SIM_NOT_INSERTED_EXCEPTION, the request switches the mailing to planned while its modem has no SIM card or an unusable one (is_sim_inserted false) and nothing is changed; retry after a working SIM card is inserted and is_sim_inserted turns true. Updates that do not switch the mailing to planned are accepted.'
           content:
             application/json:
               schema:
@@ -1830,6 +1892,7 @@ paths:
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       - USSD_LAST_USSD_NOT_PROCESSED_EXCEPTION
       - DONGLE_FIRMWARE_UPDATING_EXCEPTION
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       responses:
         '200':
           description: successful operation
@@ -1844,7 +1907,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes.'
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. DONGLE_SIM_NOT_INSERTED_EXCEPTION, the modem has no SIM card or an unusable one (is_sim_inserted false) and nothing is created; retry after a working SIM card is inserted and is_sim_inserted turns true.'
           content:
             application/json:
               schema:
@@ -1994,6 +2057,7 @@ paths:
       - SMS_ERROR_IDENTIFIER_INVALID_SCHEDULED_AT
       - SMS_ERROR_IDENTIFIER_EMPTY_FIELDS
       - DONGLE_FIRMWARE_UPDATING_EXCEPTION
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       responses:
         '200':
           description: SMS successfully created
@@ -2008,7 +2072,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes.'
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. DONGLE_SIM_NOT_INSERTED_EXCEPTION, the modem has no SIM card or an unusable one (is_sim_inserted false) and nothing is created; retry after a working SIM card is inserted and is_sim_inserted turns true.'
           content:
             application/json:
               schema:
@@ -2054,6 +2118,7 @@ paths:
       - SMS_ERROR_IDENTIFIER_INVALID_SCHEDULED_AT
       - SMS_ERROR_IDENTIFIER_EMPTY_FIELDS
       - DONGLE_FIRMWARE_UPDATING_EXCEPTION
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       responses:
         '200':
           description: SMS successfully created
@@ -2068,7 +2133,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes.'
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. DONGLE_SIM_NOT_INSERTED_EXCEPTION, the modem has no SIM card or an unusable one (is_sim_inserted false) and nothing is created; retry after a working SIM card is inserted and is_sim_inserted turns true.'
           content:
             application/json:
               schema:
@@ -2114,6 +2179,7 @@ paths:
       - SMS_ERROR_IDENTIFIER_INVALID_SCHEDULED_AT
       - SMS_ERROR_IDENTIFIER_EMPTY_FIELDS
       - DONGLE_FIRMWARE_UPDATING_EXCEPTION
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       responses:
         '200':
           description: SMS successfully created
@@ -2128,7 +2194,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes.'
+          description: 'Conflict: DONGLE_FIRMWARE_UPDATING_EXCEPTION, the modem is updating its firmware (dongle_online_status 6) and nothing is created; retry after the update completes. DONGLE_SIM_NOT_INSERTED_EXCEPTION, the modem has no SIM card or an unusable one (is_sim_inserted false) and nothing is created; retry after a working SIM card is inserted and is_sim_inserted turns true.'
           content:
             application/json:
               schema:
@@ -2391,6 +2457,7 @@ paths:
       - CALL_SCENARIO_MANAGEMENT_DONGLE_ALREADY_HAS_ACTIVE_SCENARIO_EXCEPTION
       - TMP_FILE_NOT_FOUND
       - CALL_SCENARIO_MANAGEMENT_CONTACT_NOT_FOUND_EXCEPTION
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       responses:
         '200':
           description: successful operation
@@ -2405,7 +2472,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: The dongle already has a call scenario
+          description: 'The dongle already has a call scenario. DONGLE_SIM_NOT_INSERTED_EXCEPTION, the modem has no SIM card or an unusable one (is_sim_inserted false) and nothing is created; retry after a working SIM card is inserted and is_sim_inserted turns true.'
           content:
             application/json:
               schema:
@@ -2495,6 +2562,7 @@ paths:
       - TMP_FILE_NOT_FOUND
       - CALL_SCENARIO_MANAGEMENT_CONTACT_NOT_FOUND_EXCEPTION
       - CALL_SCENARIO_MANAGEMENT_DONGLE_ALREADY_HAS_ACTIVE_SCENARIO_EXCEPTION
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       responses:
         '200':
           description: successful operation
@@ -2509,7 +2577,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: The scenario was changed since the client read it
+          description: 'The scenario was changed since the client read it. DONGLE_SIM_NOT_INSERTED_EXCEPTION, the modem of the scenario has no SIM card or an unusable one (is_sim_inserted false) and nothing is changed; retry after a working SIM card is inserted and is_sim_inserted turns true.'
           content:
             application/json:
               schema:
@@ -2598,6 +2666,7 @@ paths:
       - CALL_SCENARIO_MANAGEMENT_DONGLE_HAS_SIP_TYPE_EXCEPTION
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       - CALL_SCENARIO_MANAGEMENT_DONGLE_NOT_SUPPORTED_EXCEPTION
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       responses:
         '200':
           description: successful operation
@@ -2611,6 +2680,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict: DONGLE_SIM_NOT_INSERTED_EXCEPTION, the modem of the scenario has no SIM card or an unusable one (is_sim_inserted false) and the scenario is not sent; retry after a working SIM card is inserted and is_sim_inserted turns true.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
         '429':
           $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /follow-up-sms-setting:
@@ -3051,7 +3126,7 @@ paths:
       - Dongle
       summary: Enable Wi-Fi extender
       operationId: enableDongleWifiExtender
-      description: Connects the modem to an external Wi-Fi network as a client (extender mode); the modem must be online. is_wifi_extender_processing is true in GET /dongle while the modem applies the command.
+      description: Connects the modem to an external Wi-Fi network as a client (extender mode); the modem must be online. is_wifi_extender_processing is true in GET /dongle while the modem applies the command. A 200 response means the modem accepted the command, not that it has been applied, because the modem switches its network after answering, so the result arrives asynchronously as the push event dongle_wifi_extender_processing_success or dongle_wifi_extender_processing_error. If the command was written to the modem but the modem did not answer in time, the response is still 200 and the outcome is reported the same way, by the modem's status webhook or, if none arrives, within about 3 minutes from the modem state saved on the server. If the command could not be sent at all, the response is 400 DONGLE_API_CONNECTION_EXCEPTION.
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -3101,7 +3176,7 @@ paths:
       - Dongle
       summary: Disable Wi-Fi extender
       operationId: disableDongleWifiExtender
-      description: Disconnects the modem from the external Wi-Fi network; the modem must be online.
+      description: Disconnects the modem from the external Wi-Fi network; the modem must be online. is_wifi_extender_processing is true in GET /dongle while the modem applies the command. A 200 response means the modem accepted the command, not that it has been applied, because the modem switches its network after answering, so the result arrives asynchronously as the push event dongle_wifi_extender_processing_success or dongle_wifi_extender_processing_error. If the command was written to the modem but the modem did not answer in time, the response is still 200 and the outcome is reported the same way, by the modem's status webhook or, if none arrives, within about 3 minutes from the modem state saved on the server. If the command could not be sent at all, the response is 400 DONGLE_API_CONNECTION_EXCEPTION.
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -3232,7 +3307,7 @@ paths:
       - Dongle
       summary: Set Wi-Fi isolation
       operationId: updateDongleWifiIsolation
-      description: 'Turns the Wi-Fi isolation of the modem on or off: devices on its Wi-Fi do not see each other or the computer on USB. The modem is asked for its mode first, and the mode is sent to it in the same request only when it reports another one. When the modem cannot be reached, answers an error, or loses the answer and then does not report the new mode, the mode stays as it was and the answer is 400 DONGLE_WIFI_API_EXCEPTION. On a loaded modem the request takes up to 45 seconds. Shown as dongle_setting.is_wifi_isolation_enabled in GET /dongle. Available from modem firmware 5.1.0; with older firmware the mode is only saved and the answer is 200: the modem gets it when it connects with 5.1.0 or newer.'
+      description: 'Turns the Wi-Fi isolation of the modem on or off: devices on its Wi-Fi do not see each other or the computer on USB. The modem is asked for its mode first, and the mode is sent to it in the same request only when it reports another one. When the modem cannot be reached, answers an error, or loses the answer and then does not report the new mode, the mode stays as it was and the answer is 400 DONGLE_WIFI_API_EXCEPTION. When the connection drops while the modem runs its isolation script, the modem is asked again until 25 seconds after the mode was sent. One change of the mode at a time per modem: a request waits up to 10 seconds for another change of it (or its check after a connection of the modem), then answers 400 DONGLE_WIFI_API_EXCEPTION. On a loaded modem the request takes up to 45 seconds, up to 55 with that wait. Shown as dongle_setting.is_wifi_isolation_enabled in GET /dongle. Available from modem firmware 5.1.0; with older firmware the mode is only saved and the answer is 200: the modem gets it when it connects with 5.1.0 or newer.'
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -3278,7 +3353,7 @@ paths:
       - Dongle
       summary: Set USB gateway mode
       operationId: updateDongleUsbGateway
-      description: 'Makes the modem the gateway of the computer plugged into it over USB, or not; off by default; shown as dongle_setting.is_usb_gateway_enabled in GET /dongle. The value is sent to the modem at once: if the modem cannot be reached or rejects the command, the saved value is put back (400 DONGLE_SETTING_API_EXCEPTION); if the firmware of the modem cannot turn the gateway off, it is put back too (400 DONGLE_SETTING_USB_GATEWAY_NOT_SUPPORTED). The modem takes the setting with a reboot: after a change it reboots to apply it, even while a reboot is already in progress (dongle_online_status 7 while it reboots). A value equal to the saved one is checked with the modem; it is sent, and applied by a reboot, only when the modem reports another one. When the modem cannot be reached for that check, the answer is 400 DONGLE_SETTING_API_EXCEPTION as well. The modem reports the mode it has saved, not the one in effect: to apply a mode it has saved, reboot it (POST /dongle/{dongle_id}/reboot). Available from modem firmware 5.1.0; older firmware answers 400 DONGLE_SETTING_API_EXCEPTION.'
+      description: 'Makes the modem the gateway of the computer plugged into it over USB, or not; off by default; shown as dongle_setting.is_usb_gateway_enabled in GET /dongle. The value is sent to the modem at once: if the modem cannot be reached or rejects the command, the saved value is put back (400 DONGLE_SETTING_API_EXCEPTION); if the firmware of the modem cannot turn the gateway off, it is put back too (400 DONGLE_SETTING_USB_GATEWAY_NOT_SUPPORTED). When the answer of the modem is lost, the modem is asked again for up to 25 seconds after the value was sent: a modem that reports the new value has taken it. The modem takes the setting with a reboot: after a change it reboots to apply it, even while a reboot is already in progress (dongle_online_status 7 while it reboots). A value equal to the saved one is checked with the modem; it is sent, and applied by a reboot, only when the modem reports another one. When the modem cannot be reached for that check, the answer is 400 DONGLE_SETTING_API_EXCEPTION as well. The modem reports the mode it has saved, not the one in effect: to apply a mode it has saved, reboot it (POST /dongle/{dongle_id}/reboot). A modem that has lost the saved mode (a reset, a reflash) gets it back after it connects and reboots to apply it, at most once a day. One change of the mode at a time per modem: a request waits up to 10 seconds for another change of it (or its check after a connection of the modem), then answers 400 DONGLE_SETTING_API_EXCEPTION. Available from modem firmware 5.1.0; older firmware answers 400 DONGLE_SETTING_API_EXCEPTION.'
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -3353,6 +3428,7 @@ paths:
       - DONGLE_MANUAL_PHONE_DETERMINATION_NUMBER_EXCEPTION
       - DONGLE_MANUAL_PHONE_DETERMINATION_ALREADY_IN_PROGRESS_EXCEPTION
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       responses:
         '200':
           description: successful operation
@@ -3366,6 +3442,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict: DONGLE_SIM_NOT_INSERTED_EXCEPTION, the modem has no SIM card or an unusable one (is_sim_inserted false), so no test SMS can confirm the number and nothing is queued; retry after a working SIM card is inserted and is_sim_inserted turns true.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
         '429':
           $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/public-vpn/enable:
@@ -3765,6 +3847,7 @@ paths:
       x-error-codes:
       - REQUEST_VALIDATION_EXCEPTION
       - FILE_NOT_FOUND_EXCEPTION
+      - FILE_CONTENT_NOT_FOUND
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       responses:
         '200':
@@ -3775,7 +3858,7 @@ paths:
                 type: string
                 format: binary
         '400':
-          description: 'Bad request: FILE_NOT_FOUND_EXCEPTION, the file is unknown, belongs to another account, is not a downloadable type, nothing of the account refers to it any more, or it is of a kind the API key does not reach, such as an invoice document (one answer for all); also a non-numeric file_id.'
+          description: 'Bad request: FILE_NOT_FOUND_EXCEPTION, the file is unknown, belongs to another account, is not a downloadable type, nothing of the account refers to it any more, or it is of a kind the API key does not reach, such as an invoice document (one answer for all); also a non-numeric file_id. FILE_CONTENT_NOT_FOUND: the file is known and open to the caller, but its content is missing from the storage.'
           content:
             application/json:
               schema:
@@ -4335,6 +4418,7 @@ paths:
       - CALL_ERROR_INVALID_RECEIVER_NUMBER
       - CONTACT_ERROR_IDENTIFIER_CONTACT_NOT_FOUND
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - DONGLE_SIM_NOT_INSERTED_EXCEPTION
       responses:
         '200':
           description: successful operation
@@ -4348,6 +4432,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict: DONGLE_SIM_NOT_INSERTED_EXCEPTION, the modem has no SIM card or an unusable one (is_sim_inserted false) and nothing is created; retry after a working SIM card is inserted and is_sim_inserted turns true.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
         '429':
           $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/call/{call_id}:
@@ -4822,6 +4912,220 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponseObject'
+  /organization/webhook:
+    get:
+      tags:
+      - Webhook
+      summary: Get the modem webhook
+      operationId: getOrganizationWebhook
+      description: 'The webhook of the organization of the key: the URL that gets dongle.offline and dongle.online of its modems (see Webhooks and request signing). url is null when the webhook is off and when the role of the key has no automation.manage.'
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: automation.view
+      x-error-codes:
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - ORGANIZATION_WEBHOOK_UNAVAILABLE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationWebhookResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+        '503':
+          description: 'ORGANIZATION_WEBHOOK_UNAVAILABLE: the modem webhook is not available on this environment yet; nothing was changed. Retry later.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+    put:
+      tags:
+      - Webhook
+      summary: Set the modem webhook
+      operationId: setOrganizationWebhook
+      description: 'Sets the URL that gets dongle.offline and dongle.online of the modems of the organization, switching the webhook on (see Webhooks and request signing). url must be an http or https URL of a public host (no percent-encoding in the host), at most 2048 characters, otherwise 400 ORGANIZATION_WEBHOOK_URL_INVALID. A new URL cancels the deliveries still waiting for the old one.'
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: automation.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOrganizationWebhookRequest'
+      x-error-codes:
+      - REQUEST_VALIDATION_EXCEPTION
+      - ORGANIZATION_WEBHOOK_URL_INVALID
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - ORGANIZATION_WEBHOOK_UNAVAILABLE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationWebhookResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+        '503':
+          description: 'ORGANIZATION_WEBHOOK_UNAVAILABLE: the modem webhook is not available on this environment yet; nothing was changed. Retry later.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+    delete:
+      tags:
+      - Webhook
+      summary: Switch the modem webhook off
+      operationId: deleteOrganizationWebhook
+      description: Switches the webhook of the organization off and cancels the deliveries still waiting. The answer is the switched-off webhook.
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: automation.manage
+      x-error-codes:
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - ORGANIZATION_WEBHOOK_UNAVAILABLE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationWebhookResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+        '503':
+          description: 'ORGANIZATION_WEBHOOK_UNAVAILABLE: the modem webhook is not available on this environment yet; nothing was changed. Retry later.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+  /organization/signing-secret:
+    get:
+      tags:
+      - Webhook
+      summary: Get the signing secret
+      operationId: getOrganizationSigningSecret
+      description: 'The secret the requests of the organization are signed with: the modem webhook, HTTP redirections and the SMS status callback (see Webhooks and request signing). is_enabled is false and secret null when the organization has none.'
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: api_key.manage
+      x-error-codes:
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - ORGANIZATION_SIGNING_SECRET_UNAVAILABLE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSigningSecretResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+        '503':
+          description: 'ORGANIZATION_SIGNING_SECRET_UNAVAILABLE: request signing is not available on this environment yet; nothing was changed. Retry later.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+    post:
+      tags:
+      - Webhook
+      summary: Issue or rotate the signing secret
+      operationId: rotateOrganizationSigningSecret
+      description: 'Issues the signing secret of the organization, or replaces it with a new one. After a replacement the requests carry a second signature made with the previous secret for 24 hours (previous_secret_expires_at), so the receiver can switch to the new secret without losing requests. The answer carries the new secret.'
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: api_key.manage
+      x-error-codes:
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - ORGANIZATION_SIGNING_SECRET_UNAVAILABLE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSigningSecretResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+        '503':
+          description: 'ORGANIZATION_SIGNING_SECRET_UNAVAILABLE: request signing is not available on this environment yet; nothing was changed. Retry later.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
+    delete:
+      tags:
+      - Webhook
+      summary: Switch request signing off
+      operationId: deleteOrganizationSigningSecret
+      description: 'Deletes every signing secret of the organization, the previous one included: requests go out without the signature headers, as before. The answer has is_enabled false.'
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: api_key.manage
+      x-error-codes:
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      - ORGANIZATION_SIGNING_SECRET_UNAVAILABLE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSigningSecretResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+        '503':
+          description: 'ORGANIZATION_SIGNING_SECRET_UNAVAILABLE: request signing is not available on this environment yet; nothing was changed. Retry later.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
 components:
   schemas:
     Call:
@@ -4914,6 +5218,13 @@ components:
           pattern: ^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?$
           example: '2023-12-05 08:35:00'
           nullable: true
+        call_failure_reason_id:
+          $ref: '#/components/schemas/CallFailureReason'
+        dongle_error_code:
+          type: integer
+          description: 'The error the modem reported for a call of a call mailing it could not make (`call_failure_reason_id` 2): 3001 generic error, such as a failed download or dial, 3002 invalid audio file URL, 3003 audio file too large for the modem to download, 3011 invalid WAV file. Null when the modem sent no code, and for any other call.'
+          example: 3003
+          nullable: true
         dongle_name:
           type: string
           example: My dongle
@@ -4926,6 +5237,16 @@ components:
         transcript:
           $ref: '#/components/schemas/CallTranscriptSummary'
       type: object
+    CallFailureReason:
+      description: 'Why a call of a call mailing (`call_type_id` 4) ended as not received (`call_status_id` 5): 1: Not answered (the modem dialled, nobody picked up: no answer, busy or rejected), 2: Modem error (the modem could not make the call, see `dongle_error_code`), 3: Not accepted by the modem (the modem did not confirm the call: unreachable, busy with another call, refused the request, or gave no answer within 10 seconds, in which case it may still have dialled), 4: No report from the modem (it accepted the call and sent no result within 30 minutes). Null for any other call, and for calls that ended before the reason was recorded.'
+      type: integer
+      enum:
+      - 1
+      - 2
+      - 3
+      - 4
+      example: 1
+      nullable: true
     CallListResponse:
       properties:
         data:
@@ -5829,6 +6150,11 @@ components:
           pattern: ^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?$
           example: '2023-12-05 08:35:00'
           nullable: true
+        is_sim_inserted:
+          description: 'Whether the modem can use its SIM card, as of the last check. Null: not checked yet. False: no SIM card, or one the modem cannot use (locked by PIN or PUK); the modem works (VPN, proxy, Wi-Fi, settings, firmware), but SMS, calls and USSD are refused.'
+          type: boolean
+          example: true
+          nullable: true
         wifi_extender_ssid:
           description: Network name of the Wi-Fi extender.
           type: string
@@ -5946,6 +6272,7 @@ components:
       - dongle_online_error_code_id
       - dongle_call_type_id
       - is_wifi_extender_processing
+      - is_sim_inserted
       properties:
         dongle_id:
           type: integer
@@ -6060,6 +6387,10 @@ components:
           description: UTC, `YYYY-MM-DD HH:MM:SS[.ffffff]`.
           pattern: ^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?$
           nullable: true
+        is_sim_inserted:
+          description: 'Whether the modem can use its SIM card, as of the last check. Null: not checked yet. False: no SIM card, or one the modem cannot use (locked by PIN or PUK); the modem works (VPN, proxy, Wi-Fi, settings, firmware), but SMS, calls and USSD are refused.'
+          type: boolean
+          nullable: true
         wifi_extender_ssid:
           type: string
           nullable: true
@@ -6081,7 +6412,7 @@ components:
           - 5
           - 6
           - 7
-          description: '1: Offline, 2: Online processing (connecting), 3: Error (see dongle_online_error_code_id), 4: Manual phone determination, 5: Online, 6: Updating, 7: Rebooting (set at once by POST /dongle/{dongle_id}/reboot and by PUT /dongle/{dongle_id}/setting/usb-gateway when it sends the mode to the modem). Null when not set.'
+          description: '1: Offline, 2: Online processing (connecting), 3: Error (see dongle_online_error_code_id), 4: Manual phone determination, 5: Online, 6: Updating, 7: Rebooting (set at once by POST /dongle/{dongle_id}/reboot, by PUT /dongle/{dongle_id}/setting/usb-gateway when it sends the mode to the modem, and after a connection that gives the modem back the USB gateway mode it lost, at most once a day). Null when not set.'
         is_wifi_extender_processing:
           type: boolean
         sms_outgoing:
@@ -6235,6 +6566,56 @@ components:
               type: object
           type: object
       type: object
+    DongleNetworkWebhookEvent:
+      description: 'The body Teleleo POSTs to the webhook of the organization when a modem goes offline or comes back (see Webhooks and request signing). It is not an answer of an operation.'
+      type: object
+      required:
+      - event_id
+      - event
+      - occurred_at
+      - dongle
+      - dongle_online_status
+      - offline_since
+      properties:
+        event_id:
+          description: The id of the event, the same on every attempt; deduplicate by it.
+          type: string
+          format: uuid
+          example: 0b6c8a3e-7d1f-4c2a-9e55-2f0d7c1b9a10
+        event:
+          type: string
+          enum:
+          - dongle.offline
+          - dongle.online
+          example: dongle.offline
+        occurred_at:
+          description: When the event happened, YYYY-MM-DD HH:MM:SS in UTC. Events can arrive out of order; compare this.
+          type: string
+          example: '2026-12-02 10:00:00'
+        dongle:
+          type: object
+          required:
+          - dongle_id
+          - name
+          - number
+          properties:
+            dongle_id:
+              type: integer
+              example: 1
+            name:
+              type: string
+              nullable: true
+              example: Office
+            number:
+              type: string
+              nullable: true
+              example: '+447700900000'
+        dongle_online_status:
+          $ref: '#/components/schemas/DongleOnlineStatusEnum'
+        offline_since:
+          description: 'The last heartbeat of the modem before it went offline, YYYY-MM-DD HH:MM:SS in UTC; dongle.online carries the value of its dongle.offline.'
+          type: string
+          example: '2026-12-02 09:58:00'
     DongleOnlineErrorCodeEnum:
       description: '1: Phone determination error, 2: Timeout error, 3: Unexpected error, 4: Health check failed error'
       type: integer
@@ -6244,7 +6625,7 @@ components:
       - 3
       - 4
     DongleOnlineStatusEnum:
-      description: '1: Offline, 2: Online processing (connecting), 3: Error (see dongle_online_error_code_id), 4: Manual phone determination, 5: Online, 6: Updating, 7: Rebooting (set at once by POST /dongle/{dongle_id}/reboot and by PUT /dongle/{dongle_id}/setting/usb-gateway when it sends the mode to the modem)'
+      description: '1: Offline, 2: Online processing (connecting), 3: Error (see dongle_online_error_code_id), 4: Manual phone determination, 5: Online, 6: Updating, 7: Rebooting (set at once by POST /dongle/{dongle_id}/reboot, by PUT /dongle/{dongle_id}/setting/usb-gateway when it sends the mode to the modem, and after a connection that gives the modem back the USB gateway mode it lost, at most once a day)'
       type: integer
       enum:
       - 1
@@ -6648,6 +7029,21 @@ components:
         count_mailing_phones:
           type: integer
           example: 12
+        count_successful_calls:
+          type: integer
+          description: 'Calls of a call mailing that were answered (`call_status_id` 4). A mailing ends once every call is finished, answered or not, so an ended mailing with no successful call went through to nobody. Counts the calls made when the mailing was sent, one per recipient at that moment, so the three counts need not add up to `count_mailing_phones`; all three are 0 until the mailing is sent, and null for an SMS mailing.'
+          example: 9
+          nullable: true
+        count_unsuccessful_calls:
+          type: integer
+          description: 'Calls of a call mailing that ended without an answer: not received (5; `call_failure_reason_id` of the call says why), canceled (6) or missed (7). Null for an SMS mailing.'
+          example: 2
+          nullable: true
+        count_pending_calls:
+          type: integer
+          description: 'Calls of a call mailing that are not finished yet: created (1), enqueued (2) or sent to the modem (3). Null for an SMS mailing.'
+          example: 1
+          nullable: true
         mailing_type_id:
           $ref: '#/components/schemas/MailingTypeEnum'
         mailing_status_id:
@@ -6792,6 +7188,61 @@ components:
           type: object
           nullable: true
           description: Always null.
+    OrganizationSigningSecret:
+      description: The secret the requests of the organization are signed with (see Webhooks and request signing).
+      type: object
+      required:
+      - is_enabled
+      properties:
+        is_enabled:
+          description: The organization has a secret and its requests are signed.
+          type: boolean
+        secret:
+          description: 'The current secret, whsec_ followed by base64url; the HMAC key is this whole string. null when signing is off.'
+          type: string
+          nullable: true
+          example: whsec_3q2-7wR8b1nTzYc0uF6kL9pXvA4sDgHjKmQeWiOyErU
+        created_at:
+          description: When the current secret was issued.
+          type: string
+          nullable: true
+          example: '2026-12-02 10:00:00'
+        previous_secret_expires_at:
+          description: 'Until when the requests also carry a signature made with the previous secret, after a rotation; null without a previous secret.'
+          type: string
+          nullable: true
+          example: '2026-12-03 10:00:00'
+    OrganizationSigningSecretResponse:
+      properties:
+        data:
+          $ref: '#/components/schemas/OrganizationSigningSecret'
+      type: object
+    OrganizationWebhook:
+      description: The modem webhook of the organization (see Webhooks and request signing).
+      type: object
+      required:
+      - is_enabled
+      properties:
+        is_enabled:
+          type: boolean
+        url:
+          description: The URL events are POSTed to; null when the webhook is off and when the role of the key has no automation.manage.
+          type: string
+          nullable: true
+          example: https://example.com/teleleo/events
+        created_at:
+          type: string
+          nullable: true
+          example: '2026-12-02 10:00:00'
+        updated_at:
+          type: string
+          nullable: true
+          example: '2026-12-02 10:00:00'
+    OrganizationWebhookResponse:
+      properties:
+        data:
+          $ref: '#/components/schemas/OrganizationWebhook'
+      type: object
     PbxSipConnection:
       properties:
         pbx_sip_url:
@@ -7796,6 +8247,16 @@ components:
         mailing_contact_group_ids:
         - 1
         - 2
+    UpdateOrganizationWebhookRequest:
+      required:
+      - url
+      properties:
+        url:
+          description: An http or https URL of a public host, at most 2048 characters.
+          type: string
+          maxLength: 2048
+          example: https://example.com/teleleo/events
+      type: object
     UpdateRedirectionRequest:
       required:
       - redirection_type_id
@@ -8010,5 +8471,7 @@ tags:
   description: Downloads, temporary audio uploads and text-to-speech.
 - name: Sip
   description: SIP accounts of the modems.
+- name: Webhook
+  description: 'The modem webhook of the organization and the signing secret of the requests Teleleo sends to the client.'
 - name: Pricing
   description: 'Prices and texts of a Teleleo site: the subscriptions, the products and the features, in the language of the site. Public, without a key.'
