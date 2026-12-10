@@ -2,7 +2,7 @@
 
 Teleleo is a platform for managing SIM-card modems from the cloud: SMS, calls, USSD, mailings, redirections, Wi-Fi, VPN and SOCKS proxy. This repository holds the official OpenAPI 3.0 description of the Teleleo REST API v1.
 
-- **Spec:** [`openapi.yaml`](openapi.yaml), version 1.6.0, 87 operations
+- **Spec:** [`openapi.yaml`](openapi.yaml), version 1.7.0, 93 operations
 - **Base URL:** `https://app.teleleo.com/react_api`
 - **Auth:** the `auth-key` header with an organization API key (`tlk_...`), created in the Teleleo cabinet in the team settings of the organization with a role: `owner`, `admin`, `member` or `viewer`. The personal key from Settings → API key still works but is deprecated and will be removed in v2
 
@@ -37,6 +37,7 @@ The full rules are in `info.description` of the spec. The ones a client needs mo
 - **Dates** in answers are `YYYY-MM-DD HH:MM:SS[.ffffff]` in UTC; date filters also take RFC 3339 with an offset.
 - **Rate limits:** an organization API key makes at most 600 reads (`GET`) and 120 writes a minute; above that the API answers `429` with `Retry-After`.
 - **Roles:** every operation names the capability it needs in `x-required-capability`; a key whose role lacks it gets `403 ORGANIZATION_CAPABILITY_FORBIDDEN`.
+- **Webhooks:** an organization can set one URL that gets `dongle.offline` and `dongle.online` of its modems (`PUT /organization/webhook`), and a signing secret (`POST /organization/signing-secret`) that adds `X-Teleleo-Timestamp` and `X-Teleleo-Signature` to every request Teleleo sends to it. The events, the retries and how to verify a signature are in Webhooks and request signing of `info.description`.
 
 ## Versioning
 
