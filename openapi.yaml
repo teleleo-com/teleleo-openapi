@@ -6,7 +6,7 @@ info:
 
     ## Authentication
 
-    Every operation takes an API key in the `auth-key` header, except one: `GET /pricing`, the prices and texts of a Teleleo site, is public and needs no key (`security: []`). A key sent with it must still be valid: an unknown, revoked or expired one answers `401`. Its answer is cached for 5 minutes, so a new price shows within 5 minutes.
+    Every operation takes an API key in the `auth-key` header, except one: `GET /pricing`, the prices and texts of a Teleleo site, is public and needs no key (`security: []`). A key sent with it must still be valid: an unknown, revoked or expired one answers `401`, though a cache may serve an answer it keeps without checking the key. How long an answer may be kept is described with the operation.
 
     - **Organization API key** (`tlk_...`) - the key to use. It is created in the cabinet (the API keys of the organization, in its team settings) with a role, and acts in its own organization only, with the rights of that role (see Roles and capabilities). The `organization-id` header is not needed; a value that names another organization answers `403` with `error_message` `ORGANIZATION_ACCESS_FORBIDDEN`. The key is rate limited (see Rate limits).
     - **Legacy user key** - deprecated, removed in v2. The personal key of the cabinet (Settings - API key) acts only in the personal organization of its owner, with every right of the owner, and spends the request budget of its owner (see Rate limits). Move to an organization API key.
@@ -140,7 +140,7 @@ info:
   license:
     name: MIT
     url: https://github.com/teleleo-com/teleleo-openapi/blob/main/LICENSE
-  version: 1.7.0
+  version: 1.8.0
 servers:
 - url: https://app.teleleo.com/react_api
   description: API server
@@ -3477,6 +3477,7 @@ paths:
       - DONGLE_NOT_FOUND_EXCEPTION
       - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
       - DONGLE_PUBLIC_VPN_ALREADY_ENABLED_EXCEPTION
+      - DONGLE_PUBLIC_VPN_TUNNEL_CONFLICT_EXCEPTION
       responses:
         '200':
           description: successful operation
@@ -3490,6 +3491,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'Conflict: DONGLE_PUBLIC_VPN_TUNNEL_CONFLICT_EXCEPTION, another VPN tunnel on the server points at the address of the modem and may not be removed (for example another live modem has the same address); error_details carries a sentence for the user, nothing is changed and is_public_vpn_enabled stays false. Contact support with the request_id.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponseObject'
         '429':
           $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/public-vpn/disable:
@@ -4856,7 +4863,7 @@ paths:
       - Pricing
       summary: Prices and texts of a Teleleo site
       operationId: getPricing
-      description: 'What a Teleleo site shows next to its prices, in one request: the subscriptions of the cabinet (monthly and yearly, paid per modem) and the products of the store (the modem alone, the modem with months of subscription and the modem with a lifetime subscription), each with its prices in every currency it has one in, and the features the site lists, all named in the language asked for. Look a subscription and a product up by id: keys that never change. The subscriptions and products, their order, prices, url and is_available are the same for every site and lang, which change only the texts. A text without a translation into lang is answered in English. Public, without a key: no auth-key is needed, but a key sent with it must be valid, or the answer is 401. The answer is cached for 5 minutes, so a new price or text shows within 5 minutes; when Shopify cannot be read, the last good prices and texts are served for up to 24 hours, and texts of lang that cannot be read are answered in English. Only when there are no prices, or no texts in lang nor in English, to serve the answer is 503 PRICING_UNAVAILABLE.'
+      description: 'What a Teleleo site shows next to its prices, in one request: the subscriptions of the cabinet (monthly and yearly, paid per modem) and the products of the store (the modem alone, the modem with months of subscription and the modem with a lifetime subscription), each with its prices in every currency it has one in, and the features the site lists, all named in the language asked for. Look a subscription and a product up by id: keys that never change. The subscriptions and products, their order, prices, url and is_available are the same for every site and lang, which change only the texts. A text without a translation into lang is answered in English. Public, without a key: no auth-key is needed, but a key sent with it must be valid, or the answer is 401; a cache that keeps an answer (Cache-Control) may serve it without checking the key. The prices and texts are kept for 5 minutes; the first request after that is still answered with them while they are read again, and an answer may be kept for a minute more (Cache-Control). When Shopify cannot be read, the last good prices and texts are served for up to 24 hours. Texts of lang that cannot be read are answered in English; when no texts can be read at all, the subscriptions and products are named in English and features is empty. Only when there are no prices to serve the answer is 503 PRICING_UNAVAILABLE. A complete answer carries Cache-Control: public, max-age=60; one that stands in for a better answer (English instead of lang, no texts, or without the prices of a currency that cannot be read now) carries Cache-Control: no-store.'
       security: []
       x-served-by: backend-api
       parameters:
@@ -4891,6 +4898,14 @@ paths:
       responses:
         '200':
           description: successful operation
+          headers:
+            Cache-Control:
+              description: 'public, max-age=60 for a complete answer; no-store for one that stands in for a better answer: English instead of lang, no texts, or without the prices of a currency that cannot be read now.'
+              schema:
+                type: string
+                enum:
+                - public, max-age=60
+                - no-store
           content:
             application/json:
               schema:
@@ -4900,10 +4915,10 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '503':
-          description: 'Service unavailable: PRICING_UNAVAILABLE, the prices cannot be read now, or the texts cannot be read in lang nor in English, and nothing of the last 24 hours is left to serve. Retry after the seconds of the Retry-After header.'
+          description: 'Service unavailable: PRICING_UNAVAILABLE, the prices cannot be read now, and no prices of the last 24 hours are left to serve. Retry after the seconds of the Retry-After header.'
           headers:
             Retry-After:
-              description: The seconds (1-60) until the prices and texts are read again.
+              description: The seconds (1-60) until the prices are read again.
               schema:
                 type: integer
                 minimum: 1
@@ -7324,12 +7339,12 @@ components:
             $ref: '#/components/schemas/PricingSubscription'
         products:
           type: array
-          description: 'The products of the store, one per id: the ones without months of subscription (prepaid null or lifetime) first, then by the months of prepaid ascending, then by the name in English. A product of the store without one of the ids is not listed.'
+          description: 'The products of the store, one per id: the ones without months of subscription (prepaid null or lifetime) first, then by the months of prepaid ascending, then by the name in English. A product of the store without one of the ids is not listed, nor is one with months of subscription (teleleo-modem-1-month, teleleo-modem-6-months, teleleo-modem-12-months) that has 0 months in the store.'
           items:
             $ref: '#/components/schemas/PricingProduct'
         features:
           type: array
-          description: What the site lists as the features of Teleleo, in the order to show them; empty for a site that lists none.
+          description: What the site lists as the features of Teleleo, in the order to show them; empty for a site that lists none, and when no texts can be read (see GET /pricing).
           items:
             $ref: '#/components/schemas/PricingFeature'
       type: object

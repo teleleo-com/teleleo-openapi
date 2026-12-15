@@ -2,6 +2,24 @@
 
 All notable changes to the Teleleo public API specification. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [semver](https://semver.org/).
 
+## [1.8.0] - 2026-12-16
+
+Released as a minor version on the decision of Teleleo, although by the Versioning rules of `info.description` changing the status of an existing outcome is a major release: `GET /pricing` answered `503 PRICING_UNAVAILABLE` when no texts could be read and answers 200 with English names and an empty `features` now (Changed below). A client that handled the 503 keeps working: it gets a usable answer instead.
+
+### Added
+
+- `GET /pricing`: the `Cache-Control` header of the answer, `public, max-age=60`, or `no-store` for an answer that stands in for a better one (English instead of `lang`, no texts, or without the prices of a currency that cannot be read now). A cache that keeps an answer may serve it without checking the key, so a request with an invalid key may get it instead of `401`.
+
+### Changed
+
+- `GET /pricing`: when the texts can be read neither in `lang` nor in English, the answer is 200 with the prices, the subscriptions and products named in English and an empty `features`, instead of `503 PRICING_UNAVAILABLE`. `503 PRICING_UNAVAILABLE` now means only that there are no prices to serve.
+- `GET /pricing`: the description no longer promises that a new price shows within 5 minutes: the prices and texts are kept for 5 minutes, the first request after that is still answered with them while they are read again, and an answer may be kept for a minute more.
+
+### Fixed
+
+- `GET /pricing`: a product with 0 months of subscription in the store is no longer answered with `prepaid` `{"period_type": "month", "period": 0}`, below the `minimum` 1 of `period`: the modem alone is answered with `prepaid` null, and a product with months of subscription (`teleleo-modem-1-month`, `teleleo-modem-6-months`, `teleleo-modem-12-months`) is not listed while it has 0 months.
+- `POST /dongle/{dongle_id}/public-vpn/enable`: when another VPN tunnel on the server points at the address of the modem and may not be removed (for example another live modem has the same address), the answer is `409 DONGLE_PUBLIC_VPN_TUNNEL_CONFLICT_EXCEPTION` with a sentence for the user in `error_details`; it was an undocumented `500 DONGLE_PUBLIC_VPN_API_HTTP_RESPONSE_EXCEPTION` without details. Tunnels left by deleted modems no longer stop the enable.
+
 ## [1.7.0] - 2026-12-09
 
 Released as a minor version on the decision of Teleleo, although by the Versioning rules of `info.description` changing the status of an existing outcome is a major release, announced in advance: `GET /call/{call_id}/transcript` answered 200 for a transcript older than 90 days and answers 400 now (Changed below). The term applies on the release day to every older transcript at once; a client that needs a transcript for longer should save it within 90 days of its `created_at`.
