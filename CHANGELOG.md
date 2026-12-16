@@ -2,6 +2,12 @@
 
 All notable changes to the Teleleo public API specification. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [semver](https://semver.org/).
 
+## [1.9.0] - 2026-12-17
+
+### Added
+
+- `sim_state_id` in the modem: `GET /dongle` (not with `is_short=1`) and `GET`/`PUT /dongle/{dongle_id}`, and the `dongle` of a mailing. What the modem said about its SIM card at the last check: 1 ready, 2 no SIM card, 3 PIN required, 4 PUK required, 5 no mobile network, 6 not readable, 7 unknown (5-7 reserved, not reported yet); `null` until the first check or when the firmware of the modem cannot tell. Whether SMS, calls and USSD go through stays `is_sim_inserted`.
+
 ## [1.8.0] - 2026-12-16
 
 Released as a minor version on the decision of Teleleo, although by the Versioning rules of `info.description` changing the status of an existing outcome is a major release: `GET /pricing` answered `503 PRICING_UNAVAILABLE` when no texts could be read and answers 200 with English names and an empty `features` now (Changed below). A client that handled the 503 keeps working: it gets a usable answer instead.

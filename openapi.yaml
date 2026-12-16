@@ -140,7 +140,7 @@ info:
   license:
     name: MIT
     url: https://github.com/teleleo-com/teleleo-openapi/blob/main/LICENSE
-  version: 1.8.0
+  version: 1.9.0
 servers:
 - url: https://app.teleleo.com/react_api
   description: API server
@@ -6170,6 +6170,19 @@ components:
           type: boolean
           example: true
           nullable: true
+        sim_state_id:
+          description: 'What the modem said about its SIM card at the last check: 1 ready, 2 no SIM card, 3 PIN required, 4 PUK required, 5 no mobile network (reserved), 6 not readable (reserved), 7 unknown (reserved). Null: not checked yet, or the firmware of the modem cannot tell. The SIM functions follow is_sim_inserted, not this field.'
+          type: integer
+          example: 1
+          nullable: true
+          enum:
+          - 1
+          - 2
+          - 3
+          - 4
+          - 5
+          - 6
+          - 7
         wifi_extender_ssid:
           description: Network name of the Wi-Fi extender.
           type: string
@@ -6406,6 +6419,18 @@ components:
           description: 'Whether the modem can use its SIM card, as of the last check. Null: not checked yet. False: no SIM card, or one the modem cannot use (locked by PIN or PUK); the modem works (VPN, proxy, Wi-Fi, settings, firmware), but SMS, calls and USSD are refused.'
           type: boolean
           nullable: true
+        sim_state_id:
+          description: 'What the modem said about its SIM card at the last check: 1 ready, 2 no SIM card, 3 PIN required, 4 PUK required, 5 no mobile network (reserved), 6 not readable (reserved), 7 unknown (reserved). Null: not checked yet, or the firmware of the modem cannot tell. The SIM functions follow is_sim_inserted, not this field.'
+          type: integer
+          nullable: true
+          enum:
+          - 1
+          - 2
+          - 3
+          - 4
+          - 5
+          - 6
+          - 7
         wifi_extender_ssid:
           type: string
           nullable: true
