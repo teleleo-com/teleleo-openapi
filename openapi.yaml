@@ -135,8 +135,8 @@ info:
     A SIP account lets one person of an integration (for example a manager in a CRM, without a Teleleo account) call through modems of the organization from a browser or a SIP client and get the incoming calls of those modems (`/sip-account`, tag `SipAccount`).
 
     - **Who may use them.** An organization API key (`tlk_...`) of type standard whose role has `call.make`. The legacy user key answers `401`, an MCP key `403 PUBLIC_API_ROUTE_FORBIDDEN`.
-    - **Ownership.** An account belongs to the key that created it: the key lists, changes and deletes only its own accounts, other keys of the organization do not see them. The owner and the admins of the organization see every account in the cabinet and may delete it.
-    - **Lifetime.** An account works while its key works (not revoked, not expired), the role of the key has `call.make` and the owner of the organization is active. Otherwise the account does not register, its calls are refused and incoming calls do not ring it; it is not deleted. A new key does not take over the accounts of an old one: create them again with the new key. The accounts of a revoked or expired key keep their places in the limit until the owner or an admin of the organization deletes them in the cabinet, so delete them with the key before revoking it.
+    - **Ownership.** An account belongs to the key that created it: the key lists, changes and deletes only its own accounts, other keys of the organization do not see them.
+    - **Lifetime.** An account works while its key works (not revoked, not expired), the role of the key has `call.make` and the owner of the organization is active. Otherwise the account does not register, its calls are refused and incoming calls do not ring it; it is not deleted. A new key does not take over the accounts of an old one: create them again with the new key. Before revoking a key, delete its accounts with it: a revoked key answers `401`, other keys cannot delete its accounts, and they keep their places in the limit.
     - **Registering.** Register `sip_login` with `sip_password` at one of `pbx_sip_connections`: `UDP/TCP` or `TLS` for a SIP client, `WSS` for a browser (`wss://<pbx_sip_url>:<pbx_sip_port>`). The SIP domain is `pbx_sip_url`.
     - **Calling.** Dial `<pbx_sip_user>#<number>`, where `pbx_sip_user` is the SIP login of a modem in `dongles` of the account, for example `4382917#442079460000`. The call goes out from the SIM card of that modem. A modem not bound to the account refuses the call.
     - **Incoming calls.** An incoming call of a bound modem rings the account together with the other SIP accounts of the modem; the first to answer takes the call. At most 10 SIP accounts ring for one call, in this order: the SIP account of the modem (`GET /sip-user`) and the cabinet and mobile app of the owner of the organization, the extra SIP address of the modem set in the cabinet, the SIP accounts of integrations in the order they were bound to the modem, then the members of the organization who may make calls. Accounts past the tenth are not rung.
@@ -465,7 +465,7 @@ paths:
       - Contact
       summary: Create contact
       operationId: createContact
-      description: 'Creates a contact. The phone number is normalised to E.164: spaces, dashes, brackets, dots and the other formatting are removed, so `+7 (993) 611-51-89` is stored as `+79936115189`; a number that already belongs to a contact of the account is refused, whatever its format. A contact stored before 1.9.0 may keep its phone with formatting; such a contact is matched only by the number in the same format.'
+      description: 'Creates a contact. The phone number is normalised to E.164: spaces, dashes, brackets, dots and the other formatting are removed, so `+7 (993) 611-51-89` is stored as `+79936115189`; a number that already belongs to a contact of the account is refused, whatever its format. A contact stored before 1.10.0 may keep its phone with formatting; such a contact is matched only by the number in the same format.'
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -3414,7 +3414,7 @@ paths:
       - Dongle
       summary: Set modem number
       operationId: setDongleNumber
-      description: 'Accepted asynchronously: the number is verified through the dongle and stored on success; 200 means queued. The number is normalised to E.164: `+7 (993) 611-51-89` is checked, gets the verification SMS and is stored as `+79936115189`. A number stored before 1.9.0 may keep its formatting.'
+      description: 'Accepted asynchronously: the number is verified through the dongle and stored on success; 200 means queued. The number is normalised to E.164: `+7 (993) 611-51-89` is checked, gets the verification SMS and is stored as `+79936115189`. A number stored before 1.10.0 may keep its formatting.'
       security:
       - auth-key: []
       x-served-by: backend-api
