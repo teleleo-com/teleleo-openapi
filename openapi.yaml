@@ -2,16 +2,16 @@ openapi: 3.0.0
 info:
   title: Teleleo Public API
   description: |
-    Teleleo public API v1: the modem functions of the platform - SMS, calls, call scenarios, mailings, redirections, USSD, Wi-Fi, VPN, SOCKS proxy, SIP accounts of modems, contacts and files, a webhook when a modem goes offline or comes back, and signed requests to the client - and the prices of Teleleo, for integrators and the Teleleo sites.
+    Teleleo public API v1: the modem functions of the platform - SMS, calls, call scenarios, mailings, redirections, USSD, Wi-Fi, VPN, SOCKS proxy, SIP accounts of modems and of the people of an integration, contacts and files, a webhook when a modem goes offline or comes back, and signed requests to the client - and the prices of Teleleo, for integrators and the Teleleo sites.
 
     ## Authentication
 
     Every operation takes an API key in the `auth-key` header, except one: `GET /pricing`, the prices and texts of a Teleleo site, is public and needs no key (`security: []`). A key sent with it must still be valid: an unknown, revoked or expired one answers `401`, though a cache may serve an answer it keeps without checking the key. How long an answer may be kept is described with the operation.
 
-    - **Organization API key** (`tlk_...`) - the key to use. It is created in the cabinet (the API keys of the organization, in its team settings) with a role, and acts in its own organization only, with the rights of that role (see Roles and capabilities). The `organization-id` header is not needed; a value that names another organization answers `403` with `error_message` `ORGANIZATION_ACCESS_FORBIDDEN`. The key is rate limited (see Rate limits).
+    - **Organization API key** (`tlk_...`) - the key to use. It is created in the cabinet (the API keys of the organization, in its team settings) with a role, and acts in its own organization only, with the rights of that role (see Roles and capabilities). A key created there is of type standard; a key of type mcp is issued when an AI assistant is connected to the organization through MCP and reaches only the operations the assistant uses. The `organization-id` header is not needed; a value that names another organization answers `403` with `error_message` `ORGANIZATION_ACCESS_FORBIDDEN`. The key is rate limited (see Rate limits).
     - **Legacy user key** - deprecated, removed in v2. The personal key of the cabinet (Settings - API key) acts only in the personal organization of its owner, with every right of the owner, and spends the request budget of its owner (see Rate limits). Move to an organization API key.
 
-    Either key reaches the operations of this document only: any other operation of the platform answers `403` with `error_message` `PUBLIC_API_ROUTE_FORBIDDEN`, and `PUT /dongle/{dongle_id}` refuses the billing fields with `403 PUBLIC_API_FIELD_FORBIDDEN`. A missing or unknown key answers `401`. To check that a key works call `GET /dongle?is_short=1&limit=1`.
+    Either key reaches the operations of this document only: any other operation of the platform answers `403` with `error_message` `PUBLIC_API_ROUTE_FORBIDDEN`, and `PUT /dongle/{dongle_id}` refuses the billing fields with `403 PUBLIC_API_FIELD_FORBIDDEN`. The SIP accounts of an integration (`/sip-account`) take an organization API key of type standard only: the legacy user key answers `401` there (see SIP accounts of an integration). A missing or unknown key answers `401`. To check that a key works call `GET /dongle?is_short=1&limit=1`.
 
     ## Roles and capabilities
 
@@ -130,6 +130,20 @@ info:
     // isValid(req.body, req.get('X-Teleleo-Timestamp'), req.get('X-Teleleo-Signature'), secret)
     ```
 
+    ## SIP accounts of an integration
+
+    A SIP account lets one person of an integration (for example a manager in a CRM, without a Teleleo account) call through modems of the organization from a browser or a SIP client and get the incoming calls of those modems (`/sip-account`, tag `SipAccount`).
+
+    - **Who may use them.** An organization API key (`tlk_...`) of type standard whose role has `call.make`. The legacy user key answers `401`, an MCP key `403 PUBLIC_API_ROUTE_FORBIDDEN`.
+    - **Ownership.** An account belongs to the key that created it: the key lists, changes and deletes only its own accounts, other keys of the organization do not see them.
+    - **Lifetime.** An account works while its key works (not revoked, not expired), the role of the key has `call.make` and the owner of the organization is active. Otherwise the account does not register, its calls are refused and incoming calls do not ring it; it is not deleted. A new key does not take over the accounts of an old one: create them again with the new key. Before revoking a key, delete its accounts with it: a revoked key answers `401`, other keys cannot delete its accounts, and they keep their places in the limit.
+    - **Registering.** Register `sip_login` with `sip_password` at one of `pbx_sip_connections`: `UDP/TCP` or `TLS` for a SIP client, `WSS` for a browser (`wss://<pbx_sip_url>:<pbx_sip_port>`). The SIP domain is `pbx_sip_url`.
+    - **Calling.** Dial `<pbx_sip_user>#<number>`, where `pbx_sip_user` is the SIP login of a modem in `dongles` of the account, for example `4382917#442079460000`. The call goes out from the SIM card of that modem. A modem not bound to the account refuses the call.
+    - **Incoming calls.** An incoming call of a bound modem rings the account together with the other SIP accounts of the modem; the first to answer takes the call. At most 10 SIP accounts ring for one call, in this order: the SIP account of the modem (`GET /sip-user`) and the cabinet and mobile app of the owner of the organization, the extra SIP address of the modem set in the cabinet, the SIP accounts of integrations in the order they were bound to the modem, then the members of the organization who may make calls. Accounts past the tenth are not rung.
+    - **Modems.** Calls and incoming calls go only through a modem in the SIP call mode (`dongle_call_type_id` 1) with an active subscription; a modem in another mode may be bound and works once it is switched to SIP. A modem deleted, moved to another organization or left without a SIP login stops working with the account and leaves `dongles`.
+    - **Password.** The server issues it and changes it only with `POST /sip-account/{sip_account_id}/password`. After a change the old password no longer registers or calls; a device registered with it keeps getting incoming calls until its registration expires. After a deletion calls and incoming calls stop at once, and a device stays registered until its registration expires. The PBX blocks for a while the IP address of a client that keeps failing to register, together with every SIP client behind that address: update or remove the account in the client right away.
+    - **Limit.** At most 100 SIP accounts in an organization, for all its keys together (`400 SIP_ACCOUNT_LIMIT_REACHED`).
+
     ## Versioning
 
     `info.version` follows semver. A patch release changes texts and examples only. A minor release is additive: a new operation, a new optional parameter or body field, a new response field, a new enum value (announced in the changelog - strict clients should tolerate unknown values). Anything that removes or renames an operation, a parameter or a field, changes a type or nullability, makes a request field required, drops a field from `required`, removes an enum value or changes the status or `error_message` of an existing outcome is a major release, announced in advance. An operation or field on its way out is marked `deprecated: true`; its removal is announced with an `x-sunset: YYYY-MM-DD` date at least three months ahead, and it is removed in a major release only. The changelog is [CHANGELOG.md](https://github.com/teleleo-com/teleleo-openapi/blob/main/CHANGELOG.md) in the teleleo-openapi repository.
@@ -140,7 +154,7 @@ info:
   license:
     name: MIT
     url: https://github.com/teleleo-com/teleleo-openapi/blob/main/LICENSE
-  version: 1.9.0
+  version: 1.10.0
 servers:
 - url: https://app.teleleo.com/react_api
   description: API server
@@ -391,7 +405,7 @@ paths:
           type: string
       - name: phones[]
         in: query
-        description: Exact phone numbers.
+        description: 'Exact phone numbers. A number also matches in its normalised form, as createContact stores it: `+7 (993) 611-51-89` finds the contact with `+79936115189`.'
         style: form
         explode: true
         schema:
@@ -451,7 +465,7 @@ paths:
       - Contact
       summary: Create contact
       operationId: createContact
-      description: Creates a contact. The phone number is normalised to E.164; a number that already belongs to a contact of the account is refused.
+      description: 'Creates a contact. The phone number is normalised to E.164: spaces, dashes, brackets, dots and the other formatting are removed, so `+7 (993) 611-51-89` is stored as `+79936115189`; a number that already belongs to a contact of the account is refused, whatever its format. A contact stored before 1.10.0 may keep its phone with formatting; such a contact is matched only by the number in the same format.'
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -532,7 +546,7 @@ paths:
       - Contact
       summary: Update contact
       operationId: updateContact
-      description: 'Replaces the contact: phone, name and the set of groups are written as sent.'
+      description: 'Replaces the contact: name and the set of groups are written as sent, the phone number is normalised as in createContact; a number that already belongs to another contact of the account is refused.'
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -2299,7 +2313,7 @@ paths:
       - Contact
       summary: Import contacts
       operationId: importContacts
-      description: Bulk creation of contacts from the body; duplicates by phone number are skipped.
+      description: Bulk creation of contacts from the body. The phone numbers are normalised as in createContact; a row whose number already belongs to a contact of the account or to an earlier row is not created and comes back in errors.
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -3400,7 +3414,7 @@ paths:
       - Dongle
       summary: Set modem number
       operationId: setDongleNumber
-      description: 'Accepted asynchronously: the number is verified through the dongle and stored on success; 200 means queued.'
+      description: 'Accepted asynchronously: the number is verified through the dongle and stored on success; 200 means queued. The number is normalised to E.164: `+7 (993) 611-51-89` is checked, gets the verification SMS and is stored as `+79936115189`. A number stored before 1.10.0 may keep its formatting.'
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -4711,6 +4725,241 @@ paths:
                 $ref: '#/components/schemas/ErrorResponseObject'
         '429':
           $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+  /sip-account:
+    get:
+      tags:
+      - SipAccount
+      summary: List SIP accounts
+      operationId: listSipAccounts
+      description: The SIP accounts this key created, oldest first (sip_account_id ascending), with their passwords. Accounts of other keys of the organization are not listed. Not paginated - an organization has at most 100 accounts. An organization API key only (see SIP accounts of an integration).
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: call.make
+      x-error-codes:
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SipAccountListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+    post:
+      tags:
+      - SipAccount
+      summary: Create SIP account
+      operationId: createSipAccount
+      description: Creates a SIP account for one person of the integration and binds it to modems of the organization; the server makes the login and the password. The answer carries everything needed to register and call (see SIP accounts of an integration). An organization API key only.
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: call.make
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSipAccountRequest'
+      x-error-codes:
+      - REQUEST_VALIDATION_EXCEPTION
+      - DONGLE_NOT_FOUND_EXCEPTION
+      - SIP_ACCOUNT_DONGLE_WITHOUT_SIP_LOGIN
+      - SIP_ACCOUNT_LIMIT_REACHED
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SipAccountResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+  /sip-account/{sip_account_id}:
+    get:
+      tags:
+      - SipAccount
+      summary: Get SIP account
+      operationId: getSipAccount
+      description: One SIP account of this key, with its password. An unknown id or an account of another key answers 400 SIP_ACCOUNT_NOT_FOUND_EXCEPTION. An organization API key only.
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: call.make
+      parameters:
+      - name: sip_account_id
+        in: path
+        description: Identifier in the path
+        required: true
+        schema:
+          type: integer
+        examples:
+          '1':
+            summary: SIP account id
+            value: 1
+      x-error-codes:
+      - REQUEST_VALIDATION_EXCEPTION
+      - SIP_ACCOUNT_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SipAccountResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+    put:
+      tags:
+      - SipAccount
+      summary: Update SIP account
+      operationId: updateSipAccount
+      description: Renames the account, replaces its modems, or both; the password does not change. dongle_ids is the whole new set - a modem left out is unbound, a modem that stays keeps its place in the order the incoming calls of the modem ring, a new one goes after the others in the order given. An organization API key only.
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: call.make
+      parameters:
+      - name: sip_account_id
+        in: path
+        description: Identifier in the path
+        required: true
+        schema:
+          type: integer
+        examples:
+          '1':
+            summary: SIP account id
+            value: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSipAccountRequest'
+      x-error-codes:
+      - REQUEST_VALIDATION_EXCEPTION
+      - SIP_ACCOUNT_NOT_FOUND_EXCEPTION
+      - DONGLE_NOT_FOUND_EXCEPTION
+      - SIP_ACCOUNT_DONGLE_WITHOUT_SIP_LOGIN
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SipAccountResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+    delete:
+      tags:
+      - SipAccount
+      summary: Delete SIP account
+      operationId: deleteSipAccount
+      description: Deletes the account. Its calls and incoming calls stop at once; a device registered with it stays registered until its registration expires and cannot register again. The login is never issued again. An organization API key only.
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: call.make
+      parameters:
+      - name: sip_account_id
+        in: path
+        description: Identifier in the path
+        required: true
+        schema:
+          type: integer
+        examples:
+          '1':
+            summary: SIP account id
+            value: 1
+      x-error-codes:
+      - REQUEST_VALIDATION_EXCEPTION
+      - SIP_ACCOUNT_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
+  /sip-account/{sip_account_id}/password:
+    post:
+      tags:
+      - SipAccount
+      summary: Issue a new SIP account password
+      operationId: regenerateSipAccountPassword
+      description: Issues a new password and answers the account with it. The old password no longer registers or calls; a device registered with it keeps getting incoming calls until its registration expires. Put the new password into the client right away - the PBX blocks for a while the IP address of a client that keeps registering with the old one. An organization API key only.
+      security:
+      - auth-key: []
+      x-served-by: backend-api
+      x-required-capability: call.make
+      parameters:
+      - name: sip_account_id
+        in: path
+        description: Identifier in the path
+        required: true
+        schema:
+          type: integer
+        examples:
+          '1':
+            summary: SIP account id
+            value: 1
+      x-error-codes:
+      - REQUEST_VALIDATION_EXCEPTION
+      - SIP_ACCOUNT_NOT_FOUND_EXCEPTION
+      - BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE
+      responses:
+        '200':
+          description: successful operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SipAccountResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/OrganizationApiKeyRateLimitExceeded'
   /dongle/{dongle_id}/statistic:
     get:
       tags:
@@ -5599,6 +5848,7 @@ components:
             name:
               type: string
             phone:
+              description: Phone number of the row after normalisation.
               type: string
             email:
               type: string
@@ -6171,7 +6421,7 @@ components:
           example: true
           nullable: true
         sim_state_id:
-          description: 'What the modem said about its SIM card at the last check: 1 ready, 2 no SIM card, 3 PIN required, 4 PUK required, 5 no mobile network (reserved), 6 not readable (reserved), 7 unknown (reserved). Null: not checked yet, or the firmware of the modem cannot tell. The SIM functions follow is_sim_inserted, not this field.'
+          description: 'What the modem said about its SIM card at the last check: 1 ready, 2 no SIM card, 3 PIN required, 4 PUK required, 5 no mobile network (another SIM card than the one on record for the modem, still not on the mobile network at the second check in a row: set together with dongle_online_error_code_id 1 and a cleared number; a determination of the number starts once the network answers), 6 not readable (reserved), 7 unknown (reserved). Null: not checked yet, or the firmware of the modem cannot tell. The SIM functions follow is_sim_inserted, not this field.'
           type: integer
           example: 1
           nullable: true
@@ -6420,7 +6670,7 @@ components:
           type: boolean
           nullable: true
         sim_state_id:
-          description: 'What the modem said about its SIM card at the last check: 1 ready, 2 no SIM card, 3 PIN required, 4 PUK required, 5 no mobile network (reserved), 6 not readable (reserved), 7 unknown (reserved). Null: not checked yet, or the firmware of the modem cannot tell. The SIM functions follow is_sim_inserted, not this field.'
+          description: 'What the modem said about its SIM card at the last check: 1 ready, 2 no SIM card, 3 PIN required, 4 PUK required, 5 no mobile network (another SIM card than the one on record for the modem, still not on the mobile network at the second check in a row: set together with dongle_online_error_code_id 1 and a cleared number; a determination of the number starts once the network answers), 6 not readable (reserved), 7 unknown (reserved). Null: not checked yet, or the firmware of the modem cannot tell. The SIM functions follow is_sim_inserted, not this field.'
           type: integer
           nullable: true
           enum:
@@ -7283,7 +7533,141 @@ components:
         data:
           $ref: '#/components/schemas/OrganizationWebhook'
       type: object
+    CreateSipAccountRequest:
+      type: object
+      required:
+      - name
+      - dongle_ids
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: The name of the person or the place, for the owner of the organization to recognize the account in the cabinet. Whitespace and NUL characters at both ends are trimmed; a name without a visible character, or with a control character, a line or paragraph separator or a text direction control inside, answers 400 REQUEST_VALIDATION_EXCEPTION.
+          example: Anna Smith, sales
+        dongle_ids:
+          type: array
+          uniqueItems: true
+          description: Modems of the organization the account calls through and gets the incoming calls of, in the order to bind them. May be empty - the account registers but neither calls nor rings. An id that is not a live modem of the organization answers 400 DONGLE_NOT_FOUND_EXCEPTION, a modem without a SIP login 400 SIP_ACCOUNT_DONGLE_WITHOUT_SIP_LOGIN, a modem without a subscription 400 BILLING_ERROR_IDENTIFIER_DONGLE_SUBSCRIPTION_NOT_ACTIVE.
+          items:
+            type: integer
+          example:
+          - 812
+    UpdateSipAccountRequest:
+      type: object
+      minProperties: 1
+      description: At least one of the fields.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: 'The new name, by the rules of `name` in `POST /sip-account`: whitespace and NUL characters at both ends are trimmed; a name without a visible character, or with a control character, a line or paragraph separator or a text direction control inside, answers 400 REQUEST_VALIDATION_EXCEPTION.'
+          example: Anna Smith, support
+        dongle_ids:
+          type: array
+          uniqueItems: true
+          description: The whole new set of modems, as in CreateSipAccountRequest; see the operation. May be empty.
+          items:
+            type: integer
+          example:
+          - 812
+          - 815
+    SipAccountDongle:
+      type: object
+      required:
+      - dongle_id
+      - pbx_sip_user
+      properties:
+        dongle_id:
+          type: integer
+          example: 812
+        pbx_sip_user:
+          type: string
+          description: The SIP login of the modem on the PBX, the bootstrap_dongle.pbx_sip_user of GET /dongle/{dongle_id}; dial <pbx_sip_user>#<number> to call through this modem.
+          example: '4382917'
+    SipAccount:
+      type: object
+      description: A SIP account of an integration, as the key that created it sees it (see SIP accounts of an integration).
+      required:
+      - sip_account_id
+      - name
+      - sip_login
+      - sip_password
+      - dongles
+      - pbx_sip_connections
+      - created_at
+      - updated_at
+      properties:
+        sip_account_id:
+          type: integer
+          example: 1
+        name:
+          type: string
+          example: Anna Smith, sales
+        sip_login:
+          type: string
+          description: The SIP user name - the user part of the address and the authorization name.
+          example: '20000001'
+        sip_password:
+          type: string
+          description: The SIP password, 32 characters (letters, digits, - and _).
+          example: Zt3m9QkXo2Lw8VbN4rYc7HfP1sJd6GaE
+        dongles:
+          type: array
+          description: The modems bound to the account, in the order they were bound. A modem deleted, moved to another organization or without a SIP login is not listed.
+          items:
+            $ref: '#/components/schemas/SipAccountDongle'
+        pbx_sip_connections:
+          type: array
+          description: Where to register - the servers of GET /sip-user (UDP/TCP and TLS) and the WebSocket address for a browser (WSS).
+          items:
+            $ref: '#/components/schemas/PbxSipConnection'
+          example:
+          - pbx_sip_url: pbx.teleleo.com
+            pbx_sip_port: 5060
+            pbx_sip_protocol: UDP/TCP
+          - pbx_sip_url: pbx.teleleo.com
+            pbx_sip_port: 5061
+            pbx_sip_protocol: TLS
+          - pbx_sip_url: pbx.teleleo.com
+            pbx_sip_port: 7443
+            pbx_sip_protocol: WSS
+        created_at:
+          type: string
+          description: YYYY-MM-DD HH:MM:SS in UTC.
+          example: '2026-12-21 10:00:00'
+        updated_at:
+          type: string
+          description: YYYY-MM-DD HH:MM:SS in UTC; changes with the name, the modems and the password.
+          example: '2026-12-21 10:00:00'
+    SipAccountResponse:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          $ref: '#/components/schemas/SipAccount'
+    SipAccountListResponse:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          type: object
+          required:
+          - total_count
+          - sip_accounts
+          properties:
+            total_count:
+              type: integer
+              example: 1
+            sip_accounts:
+              type: array
+              items:
+                $ref: '#/components/schemas/SipAccount'
     PbxSipConnection:
+      description: Where a SIP account registers. pbx_sip_url is the host of the PBX and the SIP domain; pbx_sip_protocol is UDP/TCP or TLS for a SIP client, and WSS (a WebSocket over TLS, for a browser) for the SIP accounts of an integration only.
       properties:
         pbx_sip_url:
           type: string
@@ -7757,11 +8141,11 @@ components:
       - number
       properties:
         number:
-          description: Phone number in international format.
+          description: 'Phone number in international format. Formatting is removed. A number without a plus is read as dialled in the country of the mobile network of the modem (`8 (993) 611-51-89` on a Russian SIM is `+79936115189`); in a country whose national numbers follow a trunk prefix, digits that start with its country code are read with it (`49 151 12345678` on a German SIM is `+4915112345678`). A number that is none there, or one on a modem that has not reported a network, is read with the country code, an international call prefix (00, 011, 0011, 09 or 810) in place of the plus read as the plus (`00 44 7400 123456` is `+447400123456`). Write a number of another country, and the number of a SIM roaming abroad, with the plus: without it, digits that are also a number of the country of the network are read as that number. After a SIM of another country is put in, the modem keeps the network of the previous SIM until the number of the new one is determined: write that number with the plus as well, as a national one is read in the country of the previous SIM and is usually refused. A trunk prefix after the country code is dropped (`+44 (0)7400 123456` is `+447400123456`). The number of a SIM is a plus and digits: a short code (`900`, `123456`), an extension (`x123`) or letters are refused.'
           type: string
       type: object
       example:
-        number: '+447700900123'
+        number: '+12025550123'
     SetDongleWifiCredentialsRequest:
       required:
       - hotspot_name
@@ -8155,7 +8539,7 @@ components:
           description: Display name of the modem; an empty name, or one of spaces only, answers 400 REQUEST_VALIDATION_EXCEPTION.
           type: string
         number:
-          description: 'Phone number of the SIM in international format. Omit the field to keep the current number: null does not clear it.'
+          description: 'Phone number of the SIM in international format. Omit the field to keep the current number: null does not clear it. A number of a SIM written with a plus, or with 00 in place of it, is stored in E.164 (`+7 (993) 611-51-89` and `00 7 993 611 51 89` are `+79936115189`); any other value, digits without them included, is stored as sent: this operation sends no verification SMS that would tell in which country to read such digits, and refuses no number. Other international call prefixes (011, 09, 810) do not count here, as national numbers of other countries start with them: `093 904 29 27`, a Ukrainian number, is stored as sent, not as the Italian `+39042927`.'
           type: string
         is_mute_incoming_call:
           description: Reject incoming calls on the modem.
@@ -8166,7 +8550,7 @@ components:
       type: object
       example:
         name: dongle_1
-        number: '+447700900123'
+        number: '+12025550123'
         is_mute_incoming_call: false
         dongle_call_type_id: 1
     UpdateDongleSocksProxyRequest:
@@ -8511,6 +8895,8 @@ tags:
   description: Downloads, temporary audio uploads and text-to-speech.
 - name: Sip
   description: SIP accounts of the modems.
+- name: SipAccount
+  description: 'SIP accounts of an integration: people without a Teleleo account who call through chosen modems of the organization from a browser or a SIP client.'
 - name: Webhook
   description: 'The modem webhook of the organization and the signing secret of the requests Teleleo sends to the client.'
 - name: Pricing
