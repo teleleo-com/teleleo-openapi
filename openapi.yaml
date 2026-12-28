@@ -223,19 +223,19 @@ paths:
         description: Name of the field to use for filtering by phone number
         schema:
           type: string
-        example: '+79057234433'
+        example: '+14155550132'
       - name: caller
         in: query
         description: Filter by caller phone number
         schema:
           type: string
-        example: '+79057234433'
+        example: '+14155550132'
       - name: receiver
         in: query
         description: Filter by receiver phone number
         schema:
           type: string
-        example: '+79057234433'
+        example: '+14155550132'
       - name: from
         in: query
         description: Calls created strictly after this moment. `YYYY-MM-DD HH:MM:SS` in UTC or an RFC 3339 date-time with an offset (`2020-01-01T00:00:00Z`, `2020-01-01T03:00:00+03:00`, fractional seconds allowed); any other value answers 400 PARSING_DATE_TIME_EXCEPTION.
@@ -405,7 +405,7 @@ paths:
           type: string
       - name: phones[]
         in: query
-        description: 'Exact phone numbers. A number also matches in its normalised form, as createContact stores it: `+7 (993) 611-51-89` finds the contact with `+79936115189`.'
+        description: 'Exact phone numbers. A number also matches in its normalised form, as createContact stores it: `+1 (202) 555-0143` finds the contact with `+12025550143`.'
         style: form
         explode: true
         schema:
@@ -465,7 +465,7 @@ paths:
       - Contact
       summary: Create contact
       operationId: createContact
-      description: 'Creates a contact. The phone number is normalised to E.164: spaces, dashes, brackets, dots and the other formatting are removed, so `+7 (993) 611-51-89` is stored as `+79936115189`; a number that already belongs to a contact of the account is refused, whatever its format. A contact stored before 1.10.0 may keep its phone with formatting; such a contact is matched only by the number in the same format.'
+      description: 'Creates a contact. The phone number is normalised to E.164: spaces, dashes, brackets, dots and the other formatting are removed, so `+1 (202) 555-0143` is stored as `+12025550143`; a number that already belongs to a contact of the account is refused, whatever its format. A contact stored before 1.10.0 may keep its phone with formatting; such a contact is matched only by the number in the same format.'
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -3414,7 +3414,7 @@ paths:
       - Dongle
       summary: Set modem number
       operationId: setDongleNumber
-      description: 'Accepted asynchronously: the number is verified through the dongle and stored on success; 200 means queued. The number is normalised to E.164: `+7 (993) 611-51-89` is checked, gets the verification SMS and is stored as `+79936115189`. A number stored before 1.10.0 may keep its formatting.'
+      description: 'Accepted asynchronously: the number is verified through the dongle and stored on success; 200 means queued. The number is normalised to E.164: `+1 (202) 555-0143` is checked, gets the verification SMS and is stored as `+12025550143`. A number stored before 1.10.0 may keep its formatting.'
       security:
       - auth-key: []
       x-served-by: backend-api
@@ -4003,7 +4003,7 @@ paths:
         description: Name of the field to use for filtering by phone number
         schema:
           type: string
-        example: '+79057234433'
+        example: '+14155550132'
       - name: from
         in: query
         description: SMS created at or after this moment. `YYYY-MM-DD HH:MM:SS` in UTC or an RFC 3339 date-time with an offset (`2020-01-01T00:00:00Z`, `2020-01-01T03:00:00+03:00`, fractional seconds allowed); any other value answers 400 PARSING_DATE_TIME_EXCEPTION.
@@ -4184,7 +4184,7 @@ paths:
         description: Name of the field to use for filtering by phone number
         schema:
           type: string
-        example: '+79057234433'
+        example: '+14155550132'
       - name: from
         in: query
         description: SMS created at or after this moment. `YYYY-MM-DD HH:MM:SS` in UTC or an RFC 3339 date-time with an offset (`2020-01-01T00:00:00Z`, `2020-01-01T03:00:00+03:00`, fractional seconds allowed); any other value answers 400 PARSING_DATE_TIME_EXCEPTION.
@@ -5633,7 +5633,7 @@ components:
           example: 1
         phone:
           type: string
-          example: '+79032432448'
+          example: '+12125550187'
           nullable: true
       type: object
     CallScenarioResponse:
@@ -5936,7 +5936,7 @@ components:
         dongle_id: 1
         is_call_record: true
         mailing_phones:
-        - '+7905123213'
+        - '+16175550129'
         mailing_contact_ids:
         - 1
         - 2
@@ -5999,8 +5999,8 @@ components:
         - 2
         - 3
         call_scenario_phones:
-        - '+79032432448'
-        - '+79234155439'
+        - '+12125550187'
+        - '+13125550164'
         call_scenario_contact_group_ids:
         - 1
     CreateContactGroupRequest:
@@ -6042,7 +6042,7 @@ components:
             type: integer
       type: object
       example:
-        phone: '+74392686423468'
+        phone: '+12025550199'
         name: name
         email: contact@example.com
         contact_group_ids:
@@ -6148,8 +6148,8 @@ components:
         text: text
         dongle_id: 1
         mailing_phones:
-        - '+7905123213'
-        - '+7904234324'
+        - '+16175550129'
+        - '+17185550156'
         mailing_contact_ids:
         - 1
         - 2
@@ -6229,7 +6229,7 @@ components:
         text: text
         dongle_id: 1
         mailing_phones:
-        - '+7905123213'
+        - '+16175550129'
         mailing_contact_ids:
         - 1
         - 2
@@ -6300,7 +6300,7 @@ components:
           nullable: true
         number:
           type: string
-          example: '+79043543452'
+          example: '+12025550178'
           nullable: true
         is_deleted:
           type: boolean
@@ -7301,10 +7301,10 @@ components:
       example:
         data:
         - A: Alice
-          B: '+79015550101'
+          B: '+12025550101'
           C: alice@example.com
         - A: Bob
-          B: '+79015550102'
+          B: '+12025550102'
           C: null
         contact_group_id: null
         contact_group_name: Imported group
@@ -7446,7 +7446,7 @@ components:
           example: 456
         phone:
           type: string
-          example: '+79051234567'
+          example: '+13105550111'
           nullable: true
       type: object
     MailingResponse:
@@ -8141,7 +8141,7 @@ components:
       - number
       properties:
         number:
-          description: 'Phone number in international format. Formatting is removed. A number without a plus is read as dialled in the country of the mobile network of the modem (`8 (993) 611-51-89` on a Russian SIM is `+79936115189`); in a country whose national numbers follow a trunk prefix, digits that start with its country code are read with it (`49 151 12345678` on a German SIM is `+4915112345678`). A number that is none there, or one on a modem that has not reported a network, is read with the country code, an international call prefix (00, 011, 0011, 09 or 810) in place of the plus read as the plus (`00 44 7400 123456` is `+447400123456`). Write a number of another country, and the number of a SIM roaming abroad, with the plus: without it, digits that are also a number of the country of the network are read as that number. After a SIM of another country is put in, the modem keeps the network of the previous SIM until the number of the new one is determined: write that number with the plus as well, as a national one is read in the country of the previous SIM and is usually refused. A trunk prefix after the country code is dropped (`+44 (0)7400 123456` is `+447400123456`). The number of a SIM is a plus and digits: a short code (`900`, `123456`), an extension (`x123`) or letters are refused.'
+          description: 'Phone number in international format. Formatting is removed. A number without a plus is read as dialled in the country of the mobile network of the modem (`(202) 555-0143` on a US SIM is `+12025550143`); in a country whose national numbers follow a trunk prefix, digits that start with its country code are read with it (`49 151 12345678` on a German SIM is `+4915112345678`). A number that is none there, or one on a modem that has not reported a network, is read with the country code, an international call prefix (00, 011, 0011, 09 or 810) in place of the plus read as the plus (`00 44 7400 123456` is `+447400123456`). Write a number of another country, and the number of a SIM roaming abroad, with the plus: without it, digits that are also a number of the country of the network are read as that number. After a SIM of another country is put in, the modem keeps the network of the previous SIM until the number of the new one is determined: write that number with the plus as well, as a national one is read in the country of the previous SIM and is usually refused. A trunk prefix after the country code is dropped (`+44 (0)7400 123456` is `+447400123456`). The number of a SIM is a plus and digits: a short code (`900`, `123456`), an extension (`x123`) or letters are refused.'
           type: string
       type: object
       example:
@@ -8468,8 +8468,8 @@ components:
         - 2
         - 3
         call_scenario_phones:
-        - '+79032432448'
-        - '+79234155439'
+        - '+12125550187'
+        - '+13125550164'
         call_scenario_contact_group_ids:
         - 1
         version_uuid: 3f2b8c1e-7d4a-4c1b-9e2f-5a6b7c8d9e0f
@@ -8512,7 +8512,7 @@ components:
             type: integer
       type: object
       example:
-        phone: '+74392686423468'
+        phone: '+12025550199'
         name: name
         email: contact@example.com
         contact_group_ids:
@@ -8539,7 +8539,7 @@ components:
           description: Display name of the modem; an empty name, or one of spaces only, answers 400 REQUEST_VALIDATION_EXCEPTION.
           type: string
         number:
-          description: 'Phone number of the SIM in international format. Omit the field to keep the current number: null does not clear it. A number of a SIM written with a plus, or with 00 in place of it, is stored in E.164 (`+7 (993) 611-51-89` and `00 7 993 611 51 89` are `+79936115189`); any other value, digits without them included, is stored as sent: this operation sends no verification SMS that would tell in which country to read such digits, and refuses no number. Other international call prefixes (011, 09, 810) do not count here, as national numbers of other countries start with them: `093 904 29 27`, a Ukrainian number, is stored as sent, not as the Italian `+39042927`.'
+          description: 'Phone number of the SIM in international format. Omit the field to keep the current number: null does not clear it. A number of a SIM written with a plus, or with 00 in place of it, is stored in E.164 (`+1 (202) 555-0143` and `00 1 202 555 0143` are `+12025550143`); any other value, digits without them included, is stored as sent: this operation sends no verification SMS that would tell in which country to read such digits, and refuses no number. Other international call prefixes (011, 09, 810) do not count here, as national numbers of other countries start with them: `093 904 29 27`, a Ukrainian number, is stored as sent, not as the Italian `+39042927`.'
           type: string
         is_mute_incoming_call:
           description: Reject incoming calls on the modem.
@@ -8663,8 +8663,8 @@ components:
         scheduled_at: '2023-01-01 11:11:11'
         text: text
         mailing_phones:
-        - '+7905123213'
-        - '+7904234324'
+        - '+16175550129'
+        - '+17185550156'
         mailing_contact_ids:
         - 1
         - 2
@@ -8728,7 +8728,7 @@ components:
           nullable: true
       type: object
       example:
-        number: '74392686423468'
+        number: '12025550199'
         message: message
         scheduled_at: '2023-01-01 11:11:11'
         contact_id: 1
